@@ -33,8 +33,6 @@ export const QUALITY_PRESET_OPTIONS: {
   { value: 'saver', label: 'Saver', badge: 'Low Data' },
 ];
 
-export const SANDBOX_SHIELD_ATTR =
-  'allow-scripts allow-same-origin allow-forms allow-presentation';
 
 const TRUSTED_EMBED_ORIGINS = new Set([
   'https://vidlink.pro',

@@ -23,8 +23,6 @@ import {
   Clock,
   SlidersHorizontal,
   Server,
-  ShieldCheck,
-  ShieldAlert,
   SkipForward,
   PanelRightClose,
   PanelRightOpen,
@@ -63,7 +61,6 @@ import { upsertWatchHistory, buildShareUrl } from '../lib/watchHistory';
 import {
   STREAM_SERVERS,
   QUALITY_PRESET_OPTIONS,
-  SANDBOX_SHIELD_ATTR,
   normalizeQualityPreset,
   getQualityPresetLabel,
   buildEmbedUrl,
@@ -123,13 +120,6 @@ export function PlayerModal({
       return normalizeQualityPreset(localStorage.getItem('preferred_quality'));
     } catch {
       return 'auto';
-    }
-  });
-  const [popupShieldEnabled, setPopupShieldEnabled] = useState(() => {
-    try {
-      return localStorage.getItem('mplotpoint_popup_shield') !== 'false';
-    } catch {
-      return true;
     }
   });
   const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
@@ -827,24 +817,6 @@ export function PlayerModal({
     startAtSeconds: initialSeekTime,
   });
 
-  const handleTogglePopupShield = () => {
-    const next = !popupShieldEnabled;
-    setPopupShieldEnabled(next);
-    try {
-      localStorage.setItem('mplotpoint_popup_shield', String(next));
-    } catch {
-      // Ignore storage errors
-    }
-    setInitialSeekTime(currentTimeRef.current);
-    setIframeReloadNonce((n) => n + 1);
-    onNotify?.(
-      next
-        ? 'Popup Shield enabled — ad popups blocked'
-        : 'Popup Shield disabled for this stream',
-      'info'
-    );
-  };
-
   const handleLike = async () => {
     if (!auth.currentUser) {
       onShowRestricted('Sign in to like movies and shows.');
@@ -1228,9 +1200,8 @@ export function PlayerModal({
                 ) : fallbackLayer === 'primary' ? (
                   <div className="absolute inset-0">
                     <iframe
-                      key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}-${popupShieldEnabled ? 'shield' : 'raw'}-${iframeReloadNonce}`}
+                      key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}-${iframeReloadNonce}`}
                       src={finalEmbedUrl}
-                      sandbox={popupShieldEnabled ? SANDBOX_SHIELD_ATTR : undefined}
                       allowFullScreen
                       allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                       referrerPolicy="origin"
@@ -1276,15 +1247,6 @@ export function PlayerModal({
                             >
                               Taking too long? Switch to {getNextServer().label}
                             </button>
-                            {popupShieldEnabled && (
-                              <button
-                                type="button"
-                                onClick={handleTogglePopupShield}
-                                className="bg-white/10 hover:bg-white/15 text-text-secondary hover:text-white px-3.5 min-h-[38px] rounded-full text-xs font-medium cursor-pointer transition-colors"
-                              >
-                                Try without Shield
-                              </button>
-                            )}
                           </div>
                         )}
                       </div>
@@ -1625,34 +1587,6 @@ export function PlayerModal({
                                 Exact stream bitrate adjusts inside the player gear.
                               </p>
                             </div>
-
-                            {/* Popup Shield Row */}
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={popupShieldEnabled}
-                              onClick={() => {
-                                handleTogglePopupShield();
-                                setActivePlayerMenu('none');
-                              }}
-                              className="w-full min-h-[44px] px-2.5 py-2 mt-1 rounded-lg flex items-center justify-between gap-2 text-xs text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
-                            >
-                              <span className="flex items-center gap-2 font-medium">
-                                {popupShieldEnabled ? (
-                                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                                ) : (
-                                  <ShieldAlert className="w-4 h-4 text-text-secondary shrink-0" />
-                                )}
-                                <span>Popup Shield</span>
-                              </span>
-                              <span
-                                className={`text-[11px] font-bold ${
-                                  popupShieldEnabled ? 'text-emerald-400' : 'text-text-secondary'
-                                }`}
-                              >
-                                {popupShieldEnabled ? 'On' : 'Off'}
-                              </span>
-                            </button>
 
                             {/* Fallback Source Row */}
                             <button
