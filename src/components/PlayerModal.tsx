@@ -30,6 +30,7 @@ import {
   Settings,
   MessageSquare,
   Send,
+  Maximize2,
 } from 'lucide-react';
 import {
   tmdb,
@@ -108,6 +109,8 @@ export function PlayerModal({
   const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
   const [isSynopsisExpanded, setIsSynopsisExpanded] = useState(false);
   const [showCommentsSheet, setShowCommentsSheet] = useState(false);
+  const [isScrolledPast, setIsScrolledPast] = useState(false);
+  const [isMiniPlayerDismissed, setIsMiniPlayerDismissed] = useState(false);
   const [userLiked, setUserLiked] = useState(false);
   const [userDisliked, setUserDisliked] = useState(false);
   const [likeCount, setLikeCount] = useState(0);
@@ -640,6 +643,23 @@ export function PlayerModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose, showShortcuts, activePlayerMenu, isTheaterMode, mediaType, nextEpisodeTarget]);
 
+  useEffect(() => {
+    const scrollEl = mainScrollRef.current;
+    if (!scrollEl) return;
+
+    const handleScroll = () => {
+      const top = scrollEl.scrollTop;
+      const isPast = top > 280;
+      setIsScrolledPast(isPast);
+      if (top <= 100) {
+        setIsMiniPlayerDismissed(false);
+      }
+    };
+
+    scrollEl.addEventListener('scroll', handleScroll, { passive: true });
+    return () => scrollEl.removeEventListener('scroll', handleScroll);
+  }, []);
+
   const loadComments = async (cancelledRef?: { current: boolean }) => {
     if (!item || !auth.currentUser) {
       if (!cancelledRef?.current) setComments([]);
@@ -1107,12 +1127,69 @@ export function PlayerModal({
               </div>
             </div>
 
-            {/* Video Player */}
-            <div ref={playerContainerRef} className="w-full bg-black shrink-0 relative">
+            {/* Desktop Placeholder when docked on desktop to prevent layout shift */}
+            {isScrolledPast && !isMiniPlayerDismissed && (
+              <div className="hidden lg:block w-full aspect-video bg-black/40 rounded-xl border border-dashed border-white/10 shrink-0">
+                <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-text-secondary text-xs">
+                  <PlayCircle className="w-6 h-6 text-accent animate-pulse" />
+                  <span>Playing in mini-player on the right</span>
+                  <button
+                    type="button"
+                    className="text-xs text-white underline hover:text-accent cursor-pointer"
+                    onClick={() => {
+                      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                  >
+                    Scroll back to top
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Video Player (Sticky at top on mobile; docks to bottom-right on PC when scrolled) */}
+            <div
+              ref={playerContainerRef}
+              className={`w-full bg-black shrink-0 transition-all duration-300 ${
+                isScrolledPast && !isMiniPlayerDismissed
+                  ? 'sticky top-0 z-30 shadow-2xl lg:fixed lg:bottom-6 lg:right-6 lg:w-[380px] lg:z-50 lg:rounded-2xl lg:shadow-[0_20px_50px_rgba(0,0,0,0.85)] lg:border lg:border-white/20 lg:overflow-hidden lg:animate-slideUp'
+                  : 'sticky top-0 z-30'
+              }`}
+            >
+              {/* Desktop Mini-Player Top Control Strip (Visible when docked on PC) */}
+              {isScrolledPast && !isMiniPlayerDismissed && (
+                <div className="hidden lg:flex items-center justify-between px-3 py-1.5 bg-surface-elevated/95 border-b border-white/15 text-xs">
+                  <span className="font-semibold text-white truncate max-w-[240px]">
+                    {title}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label="Expand player"
+                      title="Scroll to top & expand"
+                      className="p-1 rounded text-text-secondary hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                      onClick={() => {
+                        mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close mini-player"
+                      title="Dismiss mini-player"
+                      className="p-1 rounded text-text-secondary hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                      onClick={() => setIsMiniPlayerDismissed(true)}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div
                 className="relative w-full aspect-video mx-auto bg-black"
                 style={
-                  isTheaterMode
+                  isTheaterMode && !(isScrolledPast && !isMiniPlayerDismissed)
                     ? { maxWidth: 'min(100%, calc(76vh * 16 / 9))' }
                     : undefined
                 }
@@ -1384,14 +1461,24 @@ export function PlayerModal({
                     ref={playerHudRef}
                     className="absolute top-0 left-0 right-0 z-30 px-2.5 sm:px-4 pt-2 sm:pt-3 pb-7 bg-gradient-to-b from-black/75 via-black/25 to-transparent flex items-start justify-between gap-2 pointer-events-none"
                   >
-                    <div className="hidden md:flex items-center min-w-0 pt-1">
+                    <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 pt-0.5">
+                      <button
+                        type="button"
+                        aria-label="Back"
+                        title="Back"
+                        className="pointer-events-auto min-h-[30px] min-w-[30px] p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center cursor-pointer transition-colors backdrop-blur-md border border-white/10"
+                        onClick={onClose}
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+
                       {hasLiveTelemetry && syncedTimestamp > 5 ? (
-                        <span className="text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
+                        <span className="hidden md:inline text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
                           Synced · {formatClock(syncedTimestamp)}
                           {syncedDuration > 30 ? ` / ${formatClock(syncedDuration)}` : ''}
                         </span>
                       ) : initialSeekTime > 10 ? (
-                        <span className="text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
+                        <span className="hidden md:inline text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
                           Resumed {formatClock(initialSeekTime)}
                         </span>
                       ) : null}
