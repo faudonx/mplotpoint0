@@ -28,6 +28,8 @@ import {
   Play,
   X,
   Settings,
+  MessageSquare,
+  Send,
 } from 'lucide-react';
 import {
   tmdb,
@@ -103,7 +105,9 @@ export function PlayerModal({
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [comments, setComments] = useState<any[]>([]);
   const [commentText, setCommentText] = useState('');
-  const [isSidebarMinimized, setIsSidebarMinimized] = useState(() => window.innerWidth < 1024);
+  const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
+  const [isSynopsisExpanded, setIsSynopsisExpanded] = useState(false);
+  const [showCommentsSheet, setShowCommentsSheet] = useState(false);
   const [userLiked, setUserLiked] = useState(false);
   const [userDisliked, setUserDisliked] = useState(false);
   const [likeCount, setLikeCount] = useState(0);
@@ -1622,9 +1626,9 @@ export function PlayerModal({
             {/* Info Section */}
             <div className="p-4 sm:p-6 md:px-8">
               {/* Streamlined Stats & Quick Actions in a single, non-wrapping row */}
-              <div className="flex items-center justify-between gap-2 sm:gap-4 pb-3.5 mb-5 border-b border-white/10 overflow-x-auto no-scrollbar">
-                {/* Stats (Views & Rating - Vertically Stacked to save space) */}
-                <div className="flex items-center gap-2.5 sm:gap-4 shrink-0 tabular-nums">
+              <div className="flex items-center justify-between gap-1.5 sm:gap-4 pb-3.5 mb-5 border-b border-white/10 overflow-x-auto no-scrollbar">
+                {/* Stats (Views, Rating & Comments - Vertically Stacked to save space) */}
+                <div className="flex items-center gap-2 sm:gap-3.5 shrink-0 tabular-nums">
                   {/* Stacked Views */}
                   <div className="flex flex-col items-center justify-center text-center">
                     <span className="text-xs sm:text-sm font-bold text-white flex items-center gap-1">
@@ -1634,7 +1638,7 @@ export function PlayerModal({
                     <span className="text-[10px] text-text-secondary leading-tight -mt-0.5">views</span>
                   </div>
 
-                  <div className="w-px h-6 bg-white/10 shrink-0" />
+                  <div className="w-px h-5 bg-white/10 shrink-0" />
 
                   {/* Stacked Rating */}
                   <div className="flex flex-col items-center justify-center text-center">
@@ -1644,17 +1648,32 @@ export function PlayerModal({
                     </span>
                     <span className="text-[10px] text-text-secondary leading-tight -mt-0.5">/ 10</span>
                   </div>
+
+                  <div className="w-px h-5 bg-white/10 shrink-0" />
+
+                  {/* Stacked Comments (TikTok-style trigger: Icon on top, count below) */}
+                  <button
+                    type="button"
+                    aria-label={`View ${comments.length} comments`}
+                    className="flex flex-col items-center justify-center text-center cursor-pointer hover:opacity-85 transition-opacity shrink-0 px-0.5"
+                    onClick={() => setShowCommentsSheet(true)}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-accent shrink-0 mb-0.5" />
+                    <span className="text-[11px] sm:text-xs font-bold text-white tabular-nums leading-none">
+                      {comments.length}
+                    </span>
+                  </button>
                 </div>
 
                 {/* Quick Actions (Unified Like/Dislike Pill & Watchlist Button) */}
-                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
                   {/* Unified Like / Dislike Segmented Pill */}
-                  <div className="inline-flex items-center border border-white/15 bg-white/[0.04] rounded-full min-h-[38px] p-0.5">
+                  <div className="inline-flex items-center border border-white/15 bg-white/[0.04] rounded-full min-h-[36px] p-0.5">
                     {/* Like button on the left */}
                     <button
                       type="button"
                       aria-label="Like"
-                      className={`min-h-[34px] px-3 rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
+                      className={`min-h-[32px] px-2.5 sm:px-3 rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
                         userLiked
                           ? 'bg-accent text-white shadow-sm'
                           : 'text-white hover:bg-white/10'
@@ -1666,13 +1685,13 @@ export function PlayerModal({
                     </button>
 
                     {/* Hairline Divider */}
-                    <div className="w-px h-4 bg-white/15 shrink-0 mx-0.5" />
+                    <div className="w-px h-3.5 bg-white/15 shrink-0 mx-0.5" />
 
                     {/* Dislike button on the right */}
                     <button
                       type="button"
                       aria-label="Dislike"
-                      className={`min-h-[34px] px-2.5 rounded-full cursor-pointer flex items-center justify-center text-xs sm:text-sm transition-colors ${
+                      className={`min-h-[32px] px-2 sm:px-2.5 rounded-full cursor-pointer flex items-center justify-center text-xs sm:text-sm transition-colors ${
                         userDisliked
                           ? 'bg-white/20 text-white'
                           : 'text-white hover:bg-white/10'
@@ -1686,7 +1705,7 @@ export function PlayerModal({
                   {/* Watchlist Button */}
                   <button
                     type="button"
-                    className={`border px-3 sm:px-3.5 min-h-[38px] rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`border px-2.5 sm:px-3.5 min-h-[36px] rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                       inWatchlist
                         ? 'bg-accent border-accent text-white'
                         : 'bg-transparent border-white/15 text-white hover:border-accent'
@@ -1699,36 +1718,75 @@ export function PlayerModal({
                 </div>
               </div>
 
-              {/* Description */}
-              <div className="bg-surface border border-white/[0.06] p-4 sm:p-5 rounded-xl mb-7">
-                <h4 className="mb-2 text-xs font-bold uppercase tracking-wider text-text-secondary">
-                  Synopsis
-                </h4>
-                <p className="text-text-secondary text-sm leading-relaxed">
-                  {item.overview || 'No description available.'}
-                </p>
-
-                {jikanStreaming.length > 0 && (
-                  <div className="mt-4 pt-4 border-t border-white/10">
-                    <h5 className="text-xs font-bold mb-2.5 text-text-secondary uppercase tracking-wider">
-                      Official Streaming Alternatives
-                    </h5>
-                    <div className="flex flex-wrap gap-2">
-                      {jikanStreaming.map((s: any, idx: number) => (
-                        <a
-                          key={idx}
-                          href={s.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="bg-surface-elevated border border-white/10 px-3 min-h-[36px] rounded-lg text-xs font-medium text-white/85 hover:border-accent hover:text-white transition-colors flex items-center gap-1.5"
-                        >
-                          {s.name} <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ))}
+              {/* Collapsible Description / Synopsis */}
+              {!isSynopsisExpanded ? (
+                <div
+                  className="bg-surface border border-white/[0.06] p-3 sm:p-3.5 rounded-xl mb-5 cursor-pointer hover:border-white/15 transition-colors"
+                  onClick={() => setIsSynopsisExpanded(true)}
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <span className="text-xs font-bold uppercase tracking-wider text-text-secondary shrink-0">
+                        Synopsis
+                      </span>
+                      <p className="text-xs text-text-secondary truncate font-normal min-w-0">
+                        {item.overview || 'No description available.'}
+                      </p>
                     </div>
+                    <button
+                      type="button"
+                      aria-label="Expand synopsis"
+                      className="text-accent hover:text-white transition-colors p-1 -mr-1 shrink-0 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsSynopsisExpanded(true);
+                      }}
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div className="bg-surface border border-white/[0.06] p-4 sm:p-5 rounded-xl mb-5">
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-text-secondary">
+                      Synopsis
+                    </h4>
+                    <button
+                      type="button"
+                      aria-label="Collapse synopsis"
+                      className="text-accent hover:text-white transition-colors p-1 -mr-1 shrink-0 cursor-pointer"
+                      onClick={() => setIsSynopsisExpanded(false)}
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <p className="text-text-secondary text-sm leading-relaxed">
+                    {item.overview || 'No description available.'}
+                  </p>
+
+                  {jikanStreaming.length > 0 && (
+                    <div className="mt-4 pt-4 border-t border-white/10">
+                      <h5 className="text-xs font-bold mb-2.5 text-text-secondary uppercase tracking-wider">
+                        Official Streaming Alternatives
+                      </h5>
+                      <div className="flex flex-wrap gap-2">
+                        {jikanStreaming.map((s: any, idx: number) => (
+                          <a
+                            key={idx}
+                            href={s.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="bg-surface-elevated border border-white/10 px-3 min-h-[36px] rounded-lg text-xs font-medium text-white/85 hover:border-accent hover:text-white transition-colors flex items-center gap-1.5"
+                          >
+                            {s.name} <ExternalLink className="w-3 h-3" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* TV Episodes */}
               {mediaType === 'tv' && (
@@ -1889,120 +1947,7 @@ export function PlayerModal({
                 </div>
               )}
 
-              {/* Comments */}
-              <div className="mb-6">
-                <h3 className="font-display text-lg font-bold mb-4 tabular-nums">
-                  {comments.length} {comments.length === 1 ? 'Comment' : 'Comments'}
-                </h3>
-
-                {isSignedIn ? (
-                  <div className="flex gap-3 mb-6">
-                    {userData?.photoURL ? (
-                      <img
-                        src={userData.photoURL}
-                        alt="Avatar"
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-full object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="w-9 h-9 rounded-full bg-accent flex items-center justify-center font-bold text-sm text-white shrink-0">
-                        {userInitial}
-                      </div>
-                    )}
-                    <div className="flex-1">
-                      <input
-                        type="text"
-                        placeholder="Add a comment..."
-                        className="w-full bg-transparent border-b border-white/15 text-white py-2 text-base sm:text-sm outline-none transition-colors focus:border-accent"
-                        value={commentText}
-                        onChange={(e) => setCommentText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && commentText.trim()) {
-                            handlePostComment();
-                          }
-                        }}
-                      />
-                      {commentText.length > 0 && (
-                        <div className="flex gap-2.5 mt-3 justify-end">
-                          <button
-                            type="button"
-                            className="px-4 min-h-[40px] rounded-full text-xs font-semibold text-text-secondary hover:text-white cursor-pointer"
-                            onClick={() => setCommentText('')}
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            className="px-5 min-h-[40px] rounded-full text-xs font-semibold bg-accent text-white hover:opacity-95 cursor-pointer"
-                            onClick={handlePostComment}
-                          >
-                            Comment
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mb-6 rounded-xl bg-surface border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 text-sm text-text-secondary">
-                      <Lock className="w-4 h-4 text-accent shrink-0" />
-                      <span>Sign in to view and post comments.</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onShowRestricted('Sign in to view and post comments.')}
-                      className="px-5 min-h-[40px] rounded-full bg-accent text-white text-xs font-bold cursor-pointer hover:opacity-95 whitespace-nowrap shrink-0"
-                    >
-                      Sign In to Comment
-                    </button>
-                  </div>
-                )}
-
-                {isSignedIn && (
-                  <div className="flex flex-col gap-5">
-                    {comments.length === 0 ? (
-                      <div className="text-center p-6 text-sm text-text-secondary">
-                        No comments yet. Be the first to share your thoughts.
-                      </div>
-                    ) : (
-                    comments.map((comment) => (
-                      <div key={comment.id} className="flex gap-3">
-                        {comment.photoURL ? (
-                          <img
-                            src={comment.photoURL}
-                            alt={comment.nickname}
-                            referrerPolicy="no-referrer"
-                            className="w-9 h-9 rounded-full object-cover shrink-0"
-                          />
-                        ) : (
-                          <div className="w-9 h-9 rounded-full bg-surface-elevated flex items-center justify-center font-bold text-sm text-white shrink-0">
-                            {comment.nickname?.charAt(0).toUpperCase() || 'U'}
-                          </div>
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-semibold mb-1">
-                            {comment.nickname}{' '}
-                            <span className="text-text-secondary font-normal text-xs ml-2">
-                              {getTimeAgo(comment.timestamp?.toDate?.() || new Date())}
-                            </span>
-                          </div>
-                          <div className="text-text-secondary text-sm leading-relaxed mb-1.5">
-                            {comment.text}
-                          </div>
-                          <button
-                            type="button"
-                            className="text-text-secondary cursor-pointer inline-flex items-center gap-1.5 text-xs hover:text-white tabular-nums min-h-[36px] pr-2"
-                            onClick={() => handleLikeComment(comment.id)}
-                          >
-                            <ThumbsUp className="w-3.5 h-3.5" /> {comment.likes || 0}
-                          </button>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                  </div>
-                )}
-              </div>
+              {/* (Inline comments removed to save space; accessible via toolbar TikTok-style bottom sheet) */}
 
               {/* Mobile Inline Up Next Accordion (avoids nested scroll fighting on mobile) */}
               {recommendations.length > 0 && (
@@ -2114,6 +2059,146 @@ export function PlayerModal({
             </div>
           </div>
         </div>
+
+        {/* TikTok-Style Comments Bottom Sheet */}
+        {showCommentsSheet && (
+          <div className="fixed inset-0 z-[10010] flex flex-col justify-end">
+            {/* Backdrop */}
+            <div
+              className="absolute inset-0 bg-black/65 backdrop-blur-sm animate-fadeIn"
+              onClick={() => setShowCommentsSheet(false)}
+            />
+
+            {/* Bottom Sheet Container */}
+            <div className="relative w-full max-w-2xl mx-auto h-[80vh] sm:h-[580px] bg-modal-bg border-t border-white/15 rounded-t-3xl flex flex-col shadow-2xl z-10 animate-slideUp overflow-hidden">
+              {/* Drag Handle & Header */}
+              <div className="px-5 pt-3 pb-3 border-b border-white/10 shrink-0">
+                <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-3" />
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-base font-bold text-white flex items-center gap-2 tabular-nums">
+                    <MessageSquare className="w-4 h-4 text-accent" />
+                    <span>{comments.length} {comments.length === 1 ? 'Comment' : 'Comments'}</span>
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label="Close comments"
+                    className="p-1.5 -mr-1.5 rounded-full text-text-secondary hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    onClick={() => setShowCommentsSheet(false)}
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Comment Feed */}
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+                {comments.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center p-6 text-text-secondary">
+                    <MessageSquare className="w-10 h-10 text-white/20 mb-2 stroke-[1.5]" />
+                    <p className="text-sm font-medium text-white mb-1">No comments yet</p>
+                    <p className="text-xs">Be the first to share your thoughts!</p>
+                  </div>
+                ) : (
+                  comments.map((comment) => (
+                    <div key={comment.id} className="flex gap-3 text-left">
+                      {comment.photoURL ? (
+                        <img
+                          src={comment.photoURL}
+                          alt={comment.nickname}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-full object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-surface-elevated flex items-center justify-center font-bold text-xs text-white shrink-0">
+                          {comment.nickname?.charAt(0).toUpperCase() || 'U'}
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-baseline gap-2 mb-0.5">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {comment.nickname}
+                          </span>
+                          <span className="text-text-secondary font-normal text-[11px] shrink-0">
+                            {getTimeAgo(comment.timestamp?.toDate?.() || new Date())}
+                          </span>
+                        </div>
+                        <p className="text-text-secondary text-xs sm:text-sm leading-relaxed mb-1.5 break-words">
+                          {comment.text}
+                        </p>
+                        <button
+                          type="button"
+                          className="text-text-secondary cursor-pointer inline-flex items-center gap-1.5 text-xs hover:text-white tabular-nums min-h-[28px]"
+                          onClick={() => handleLikeComment(comment.id)}
+                        >
+                          <ThumbsUp className="w-3 h-3" />
+                          <span>{comment.likes || 0}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Pinned Bottom Input / Sign In Prompt */}
+              <div className="p-3 sm:p-4 bg-surface border-t border-white/10 shrink-0">
+                {isSignedIn ? (
+                  <div className="flex items-center gap-3">
+                    {userData?.photoURL ? (
+                      <img
+                        src={userData.photoURL}
+                        alt="Avatar"
+                        referrerPolicy="no-referrer"
+                        className="w-8 h-8 rounded-full object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-accent flex items-center justify-center font-bold text-xs text-white shrink-0">
+                        {userInitial}
+                      </div>
+                    )}
+                    <div className="flex-1 relative flex items-center">
+                      <input
+                        type="text"
+                        placeholder="Add a comment..."
+                        className="w-full bg-surface-elevated border border-white/15 rounded-full pl-3.5 pr-10 py-2 text-xs sm:text-sm text-white placeholder:text-text-secondary outline-none focus:border-accent transition-colors"
+                        value={commentText}
+                        onChange={(e) => setCommentText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && commentText.trim()) {
+                            handlePostComment();
+                          }
+                        }}
+                      />
+                      {commentText.trim().length > 0 && (
+                        <button
+                          type="button"
+                          aria-label="Send comment"
+                          className="absolute right-1.5 p-1.5 rounded-full bg-accent text-white hover:opacity-90 cursor-pointer transition-opacity"
+                          onClick={handlePostComment}
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-xs text-text-secondary">
+                      <Lock className="w-3.5 h-3.5 text-accent shrink-0" />
+                      <span>Sign in to join the conversation</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onShowRestricted('Sign in to view and post comments.')}
+                      className="px-4 min-h-[36px] rounded-full bg-accent text-white text-xs font-bold cursor-pointer hover:opacity-95 whitespace-nowrap shrink-0"
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
