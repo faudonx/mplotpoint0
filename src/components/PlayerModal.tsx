@@ -31,6 +31,7 @@ import {
   Keyboard,
   Play,
   X,
+  Settings,
 } from 'lucide-react';
 import {
   tmdb,
@@ -138,6 +139,7 @@ export function PlayerModal({
   const [syncedTimestamp, setSyncedTimestamp] = useState(0);
   const [syncedDuration, setSyncedDuration] = useState(0);
   const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+  const [activePlayerMenu, setActivePlayerMenu] = useState<'none' | 'server' | 'settings'>('none');
 
   const currentTimeRef = useRef(0);
   const durationRef = useRef(mediaType === 'movie' ? 7200 : 2400);
@@ -148,6 +150,7 @@ export function PlayerModal({
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const shortcutsRef = useRef<HTMLDivElement>(null);
+  const playerHudRef = useRef<HTMLDivElement>(null);
 
   // Reset per-title state whenever item or mediaType changes
   useEffect(() => {
@@ -169,6 +172,7 @@ export function PlayerModal({
     setSyncedDuration(0);
     setHasLiveTelemetry(false);
     setAutoNextCountdown(null);
+    setActivePlayerMenu('none');
     currentTimeRef.current = 0;
     durationRef.current =
       mediaType === 'movie' ? (item.runtime ? item.runtime * 60 : 7200) : 2400;
@@ -265,15 +269,19 @@ export function PlayerModal({
   }, []);
 
   useEffect(() => {
-    if (!showShortcuts) return;
+    if (!showShortcuts && activePlayerMenu === 'none') return;
     const handleOutside = (e: PointerEvent) => {
-      if (shortcutsRef.current && !shortcutsRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (showShortcuts && shortcutsRef.current && !shortcutsRef.current.contains(target)) {
         setShowShortcuts(false);
+      }
+      if (activePlayerMenu !== 'none' && playerHudRef.current && !playerHudRef.current.contains(target)) {
+        setActivePlayerMenu('none');
       }
     };
     document.addEventListener('pointerdown', handleOutside);
     return () => document.removeEventListener('pointerdown', handleOutside);
-  }, [showShortcuts]);
+  }, [showShortcuts, activePlayerMenu]);
 
   const resolveActiveDuration = () => {
     if (durationRef.current > 30) return Math.round(durationRef.current);
@@ -603,7 +611,9 @@ export function PlayerModal({
       }
 
       if (e.key === 'Escape') {
-        if (showShortcuts) {
+        if (activePlayerMenu !== 'none') {
+          setActivePlayerMenu('none');
+        } else if (showShortcuts) {
           setShowShortcuts(false);
         } else if (isTheaterMode) {
           setIsTheaterMode(false);
@@ -636,7 +646,7 @@ export function PlayerModal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose, showShortcuts, isTheaterMode, mediaType, nextEpisodeTarget]);
+  }, [isOpen, onClose, showShortcuts, activePlayerMenu, isTheaterMode, mediaType, nextEpisodeTarget]);
 
   const loadComments = async (cancelledRef?: { current: boolean }) => {
     if (!item || !auth.currentUser) {
@@ -1413,172 +1423,279 @@ export function PlayerModal({
                     </button>
                   </div>
                 )}
-              </div>
-            </div>
 
-            {/* Responsive Unified Server, Popup Shield, Quality & Next Episode Bar */}
-            {isBlockedFromPlayback ? (
-              <div className="bg-surface border-b border-white/[0.08] px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3 flex-wrap shrink-0">
-                <div className="flex items-center gap-2 text-xs text-text-secondary">
-                  <Clock className="w-3.5 h-3.5 text-accent shrink-0" />
-                  <span className="font-semibold text-white">
-                    {isUnreleasedEpisode ? 'Upcoming Episode' : releaseInfo.statusText}
-                  </span>
-                  {(isUnreleasedEpisode
-                    ? formatReleaseDate(activeEpisode?.air_date)
-                    : releaseInfo.formattedDate) && (
-                    <span className="tabular-nums">
-                      ·{' '}
-                      {isUnreleasedEpisode
-                        ? formatReleaseDate(activeEpisode?.air_date)
-                        : releaseInfo.formattedDate}
-                    </span>
-                  )}
-                </div>
-
-                {trailerKey && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFallbackLayer(fallbackLayer === 'trailer' ? 'primary' : 'trailer')
-                    }
-                    className="bg-surface-elevated border border-white/10 text-white px-3.5 min-h-[36px] rounded-full text-xs font-semibold flex items-center gap-1.5 hover:border-accent cursor-pointer whitespace-nowrap"
+                {/* Top-Edge Translucent In-Player HUD (Server + Unified Settings Menu + Next Ep) */}
+                {!isBlockedFromPlayback && (
+                  <div
+                    ref={playerHudRef}
+                    className="absolute top-0 left-0 right-0 z-30 px-2.5 sm:px-4 pt-2 sm:pt-3 pb-7 bg-gradient-to-b from-black/75 via-black/25 to-transparent flex items-start justify-between gap-2 pointer-events-none"
                   >
-                    <Youtube className="w-3.5 h-3.5 text-accent" />
-                    {fallbackLayer === 'trailer' ? 'Show Release Info' : 'Watch Trailer'}
-                  </button>
+                    <div className="hidden md:flex items-center min-w-0 pt-1">
+                      {hasLiveTelemetry && syncedTimestamp > 5 ? (
+                        <span className="text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
+                          Synced · {formatClock(syncedTimestamp)}
+                          {syncedDuration > 30 ? ` / ${formatClock(syncedDuration)}` : ''}
+                        </span>
+                      ) : initialSeekTime > 10 ? (
+                        <span className="text-[11px] font-medium text-white/80 tabular-nums drop-shadow whitespace-nowrap">
+                          Resumed {formatClock(initialSeekTime)}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 sm:gap-2 ml-auto pointer-events-auto relative">
+                      {mediaType === 'tv' && nextEpisodeTarget && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActivePlayerMenu('none');
+                            advanceToEpisode(
+                              nextEpisodeTarget.season,
+                              nextEpisodeTarget.episode,
+                              nextEpisodeTarget.isNextSeason
+                            );
+                          }}
+                          title={`Next: S${nextEpisodeTarget.season}·E${nextEpisodeTarget.episode}`}
+                          className="min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-full bg-accent/85 hover:bg-accent text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-md backdrop-blur-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">Next Ep</span>
+                          <span className="sm:hidden">Next</span>
+                        </button>
+                      )}
+
+                      {/* Compact Translucent Server Button */}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label="Select stream server"
+                          aria-haspopup="listbox"
+                          aria-expanded={activePlayerMenu === 'server'}
+                          onClick={() =>
+                            setActivePlayerMenu((m) => (m === 'server' ? 'none' : 'server'))
+                          }
+                          className={`min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-md border text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                            activePlayerMenu === 'server'
+                              ? 'border-accent'
+                              : 'border-white/15 hover:border-white/35'
+                          }`}
+                        >
+                          <Server className="w-3.5 h-3.5 text-accent shrink-0" />
+                          <span>
+                            {STREAM_SERVERS.find((s) => s.id === activeSource)?.label || 'Server 1'}
+                          </span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-white/75 transition-transform duration-150 ${
+                              activePlayerMenu === 'server' ? 'rotate-180 text-accent' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {activePlayerMenu === 'server' && (
+                          <div
+                            role="listbox"
+                            aria-label="Select stream server"
+                            className="absolute right-0 top-full mt-1.5 w-[204px] max-h-[65vh] overflow-y-auto bg-[#0c1420]/95 backdrop-blur-md border border-white/15 rounded-xl p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.85)] z-40 animate-slideDown"
+                          >
+                            <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary border-b border-white/[0.06] mb-1">
+                              Stream Servers
+                            </div>
+                            <div className="flex flex-col gap-0.5">
+                              {STREAM_SERVERS.map((src) => {
+                                const isSelected = src.id === activeSource;
+                                return (
+                                  <button
+                                    key={src.id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected}
+                                    onClick={() => {
+                                      setInitialSeekTime(currentTimeRef.current);
+                                      setActiveSource(src.id);
+                                      setFallbackLayer('primary');
+                                      setActivePlayerMenu('none');
+                                    }}
+                                    className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-accent/15 text-white font-semibold'
+                                        : 'text-text-secondary hover:bg-white/[0.06] hover:text-white'
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                                          isSelected
+                                            ? 'bg-accent text-white'
+                                            : 'bg-white/[0.06] text-transparent'
+                                        }`}
+                                      >
+                                        <Check className="w-2.5 h-2.5" />
+                                      </span>
+                                      <span className="truncate">{src.label}</span>
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                        isSelected
+                                          ? 'bg-accent/25 text-accent'
+                                          : 'bg-white/[0.06] text-text-secondary'
+                                      }`}
+                                    >
+                                      {src.badge}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* YouTube-Style Settings Menu (Quality Mode, Popup Shield, Fallback) */}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label="Player settings"
+                          aria-haspopup="menu"
+                          aria-expanded={activePlayerMenu === 'settings'}
+                          onClick={() =>
+                            setActivePlayerMenu((m) => (m === 'settings' ? 'none' : 'settings'))
+                          }
+                          className={`min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] rounded-full bg-black/50 hover:bg-black/75 backdrop-blur-md border inline-flex items-center justify-center transition-colors cursor-pointer ${
+                            activePlayerMenu === 'settings'
+                              ? 'border-accent text-accent'
+                              : 'border-white/15 hover:border-white/35 text-white'
+                          }`}
+                        >
+                          <Settings
+                            className={`w-4 h-4 transition-transform duration-200 ${
+                              activePlayerMenu === 'settings' ? 'rotate-45' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {activePlayerMenu === 'settings' && (
+                          <div
+                            role="menu"
+                            aria-label="Player settings"
+                            className="absolute right-0 top-full mt-1.5 w-[256px] sm:w-[276px] max-h-[68vh] overflow-y-auto bg-[#0c1420]/95 backdrop-blur-md border border-white/15 rounded-xl p-2 shadow-[0_18px_44px_rgba(0,0,0,0.85)] z-40 animate-slideDown"
+                          >
+                            {/* Quality Mode Section */}
+                            <div className="px-2 pt-1 pb-2.5 border-b border-white/[0.08]">
+                              <div className="flex items-center justify-between gap-2 mb-2">
+                                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                                  <SlidersHorizontal className="w-3.5 h-3.5 text-accent" />
+                                  Quality Mode
+                                </span>
+                                <span className="text-[11px] text-text-secondary">
+                                  {getQualityPresetLabel(quality)}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-black/40 border border-white/[0.06]">
+                                {QUALITY_PRESET_OPTIONS.map((opt) => {
+                                  const isSelected = quality === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() => {
+                                        const preset = normalizeQualityPreset(opt.value);
+                                        setQuality(preset);
+                                        try {
+                                          localStorage.setItem('preferred_quality', preset);
+                                        } catch {
+                                          // Ignore storage errors
+                                        }
+                                        onNotify?.(
+                                          `Quality mode set to ${getQualityPresetLabel(preset)}`,
+                                          'info'
+                                        );
+                                      }}
+                                      className={`min-h-[32px] rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                                        isSelected
+                                          ? 'bg-accent text-white shadow-sm'
+                                          : 'text-text-secondary hover:text-white'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <p className="mt-1.5 text-[10px] leading-snug text-text-secondary">
+                                Exact stream bitrate adjusts inside the player gear.
+                              </p>
+                            </div>
+
+                            {/* Popup Shield Row */}
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={popupShieldEnabled}
+                              onClick={() => {
+                                handleTogglePopupShield();
+                                setActivePlayerMenu('none');
+                              }}
+                              className="w-full min-h-[44px] px-2.5 py-2 mt-1 rounded-lg flex items-center justify-between gap-2 text-xs text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 font-medium">
+                                {popupShieldEnabled ? (
+                                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                                ) : (
+                                  <ShieldAlert className="w-4 h-4 text-text-secondary shrink-0" />
+                                )}
+                                <span>Popup Shield</span>
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  popupShieldEnabled ? 'text-emerald-400' : 'text-text-secondary'
+                                }`}
+                              >
+                                {popupShieldEnabled ? 'On' : 'Off'}
+                              </span>
+                            </button>
+
+                            {/* Fallback Source Row */}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={isReporting}
+                              onClick={() => {
+                                setActivePlayerMenu('none');
+                                handleReportBroken();
+                              }}
+                              className="w-full min-h-[44px] px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-xs text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <span className="flex items-center gap-2 font-medium">
+                                {isReporting ? (
+                                  <Loader2 className="w-4 h-4 text-accent animate-spin shrink-0" />
+                                ) : (
+                                  <AlertCircle className="w-4 h-4 text-accent shrink-0" />
+                                )}
+                                <span>{isReporting ? 'Switching...' : 'Fallback Source'}</span>
+                              </span>
+                              <span className="text-[11px] text-text-secondary">Try alt</span>
+                            </button>
+
+                            {(hasLiveTelemetry && syncedTimestamp > 5) || initialSeekTime > 10 ? (
+                              <div className="px-2.5 pt-2 pb-1 mt-1 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-text-secondary tabular-nums">
+                                <span>{hasLiveTelemetry ? 'Synced Progress' : 'Resumed At'}</span>
+                                <span className="text-white font-semibold">
+                                  {hasLiveTelemetry && syncedTimestamp > 5
+                                    ? `${formatClock(syncedTimestamp)}${
+                                        syncedDuration > 30 ? ` / ${formatClock(syncedDuration)}` : ''
+                                      }`
+                                    : formatClock(initialSeekTime)}
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
-            ) : (
-              <div className="bg-surface border-b border-white/[0.08] px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <StylizedSelect
-                    ariaLabel="Select stream server"
-                    menuTitle="Stream Servers"
-                    align="left"
-                    minMenuWidth="min-w-[200px]"
-                    value={activeSource}
-                    prefix={
-                      <>
-                        <Server className="w-3.5 h-3.5 text-accent" />
-                        <span className="hidden sm:inline">Server:</span>
-                      </>
-                    }
-                    options={STREAM_SERVERS.map((src) => ({
-                      value: src.id,
-                      label: src.label,
-                      badge: src.badge,
-                    }))}
-                    onChange={(nextSource) => {
-                      setInitialSeekTime(currentTimeRef.current);
-                      setActiveSource(nextSource);
-                      setFallbackLayer('primary');
-                    }}
-                  />
-
-                  <button
-                    type="button"
-                    onClick={handleTogglePopupShield}
-                    aria-pressed={popupShieldEnabled}
-                    title={
-                      popupShieldEnabled
-                        ? 'Popup Shield active — click to allow provider popups if stream fails'
-                        : 'Popup Shield off — click to block ad popups'
-                    }
-                    className={`min-h-[36px] px-2.5 sm:px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      popupShieldEnabled
-                        ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-300 hover:border-emerald-400'
-                        : 'bg-surface-elevated border-white/10 text-text-secondary hover:text-white hover:border-white/25'
-                    }`}
-                  >
-                    {popupShieldEnabled ? (
-                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span className="hidden sm:inline">
-                      {popupShieldEnabled ? 'Shield On' : 'Shield Off'}
-                    </span>
-                    <span className="sm:hidden">Shield</span>
-                  </button>
-
-                  {hasLiveTelemetry && syncedTimestamp > 5 ? (
-                    <span className="text-[11px] text-text-secondary tabular-nums hidden xl:inline whitespace-nowrap">
-                      Synced · {formatClock(syncedTimestamp)}
-                      {syncedDuration > 30 ? ` / ${formatClock(syncedDuration)}` : ''}
-                    </span>
-                  ) : initialSeekTime > 10 ? (
-                    <span className="text-[11px] text-text-secondary tabular-nums hidden xl:inline whitespace-nowrap">
-                      Resumed {formatClock(initialSeekTime)}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
-                  <StylizedSelect
-                    ariaLabel="Playback bandwidth preference"
-                    menuTitle="Quality Mode"
-                    menuFooter="Exact stream resolution adjusts inside the player gear."
-                    minMenuWidth="min-w-[210px]"
-                    value={quality}
-                    prefix={
-                      <>
-                        <SlidersHorizontal className="w-3.5 h-3.5 text-accent" />
-                        <span className="hidden sm:inline">Mode:</span>
-                      </>
-                    }
-                    options={QUALITY_PRESET_OPTIONS}
-                    onChange={(newQuality) => {
-                      const preset = normalizeQualityPreset(newQuality);
-                      setQuality(preset);
-                      try {
-                        localStorage.setItem('preferred_quality', preset);
-                      } catch {
-                        // Ignore storage errors
-                      }
-                      onNotify?.(`Quality mode set to ${getQualityPresetLabel(preset)}`, 'info');
-                    }}
-                  />
-
-                  {mediaType === 'tv' && nextEpisodeTarget && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        advanceToEpisode(
-                          nextEpisodeTarget.season,
-                          nextEpisodeTarget.episode,
-                          nextEpisodeTarget.isNextSeason
-                        )
-                      }
-                      title={`Next: S${nextEpisodeTarget.season}·E${nextEpisodeTarget.episode}`}
-                      className="bg-accent text-white px-2.5 sm:px-3.5 min-h-[36px] rounded-full text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap"
-                    >
-                      <SkipForward className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Next Ep</span>
-                      <span className="sm:hidden">Next</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="bg-surface-elevated border border-white/10 text-white px-2.5 sm:px-3.5 min-h-[36px] rounded-full text-xs font-semibold flex items-center gap-1.5 transition-colors hover:border-red-400 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                    onClick={handleReportBroken}
-                    disabled={isReporting}
-                  >
-                    {isReporting ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span className="hidden sm:inline">Switching...</span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-3.5 h-3.5" /> Fallback
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
+            </div>
 
             {/* Info Section */}
             <div className="p-4 sm:p-6 md:px-8">
