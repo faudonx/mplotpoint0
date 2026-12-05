@@ -23,6 +23,14 @@ import {
   Clock,
   SlidersHorizontal,
   Server,
+  ShieldCheck,
+  ShieldAlert,
+  SkipForward,
+  PanelRightClose,
+  PanelRightOpen,
+  Keyboard,
+  Play,
+  X,
 } from 'lucide-react';
 import {
   tmdb,
@@ -51,6 +59,23 @@ import {
 import { MediaPoster } from './MediaPoster';
 import { StylizedSelect } from './StylizedSelect';
 import { upsertWatchHistory, buildShareUrl } from '../lib/watchHistory';
+import {
+  STREAM_SERVERS,
+  QUALITY_PRESET_OPTIONS,
+  SANDBOX_SHIELD_ATTR,
+  normalizeQualityPreset,
+  getQualityPresetLabel,
+  buildEmbedUrl,
+  parseEmbedTelemetry,
+  type QualityPreset,
+} from '../lib/embedPlayer';
+
+function formatClock(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 export function PlayerModal({
   isOpen,
@@ -60,6 +85,7 @@ export function PlayerModal({
   mediaType,
   initialSeason = 1,
   initialEpisode = 1,
+  onPlaybackPositionChange,
   onOpenDetail,
   onShowRestricted,
   onShowConfirm,
@@ -91,17 +117,37 @@ export function PlayerModal({
   const [watchProgress, setWatchProgress] = useState<Record<string, any>>({});
   const [initialSeekTime, setInitialSeekTime] = useState(0);
   const [stableViews] = useState(() => (Math.random() * 4 + 0.8).toFixed(1));
-  const [quality, setQuality] = useState(() => {
+  const [quality, setQuality] = useState<QualityPreset>(() => {
     try {
-      return localStorage.getItem('preferred_quality') || '1080';
+      return normalizeQualityPreset(localStorage.getItem('preferred_quality'));
     } catch {
-      return '1080';
+      return 'auto';
     }
   });
+  const [popupShieldEnabled, setPopupShieldEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('mplotpoint_popup_shield') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [hasLiveTelemetry, setHasLiveTelemetry] = useState(false);
+  const [syncedTimestamp, setSyncedTimestamp] = useState(0);
+  const [syncedDuration, setSyncedDuration] = useState(0);
+  const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
 
   const currentTimeRef = useRef(0);
+  const durationRef = useRef(mediaType === 'movie' ? 7200 : 2400);
+  const hasLiveTelemetryRef = useRef(false);
+  const lastLocalPersistRef = useRef(0);
+  const lastRemotePersistRef = useRef(0);
+  const autoPromptedKeyRef = useRef<string | null>(null);
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const playerContainerRef = useRef<HTMLDivElement>(null);
+  const shortcutsRef = useRef<HTMLDivElement>(null);
 
   // Reset per-title state whenever item or mediaType changes
   useEffect(() => {
@@ -119,7 +165,15 @@ export function PlayerModal({
     setUserDisliked(false);
     setInWatchlist(false);
     setInitialSeekTime(0);
+    setSyncedTimestamp(0);
+    setSyncedDuration(0);
+    setHasLiveTelemetry(false);
+    setAutoNextCountdown(null);
     currentTimeRef.current = 0;
+    durationRef.current =
+      mediaType === 'movie' ? (item.runtime ? item.runtime * 60 : 7200) : 2400;
+    hasLiveTelemetryRef.current = false;
+    autoPromptedKeyRef.current = null;
   }, [item?.id, mediaType, initialSeason, initialEpisode]);
 
   const releaseInfo = getReleaseStatus(item || jikanAnime);
@@ -131,6 +185,50 @@ export function PlayerModal({
     (isFutureDate(activeEpisode?.air_date) || isFutureDate(activeEpisode?.aired));
   const isBlockedFromPlayback = releaseInfo.isUnreleased || isUnreleasedEpisode;
 
+  const nextEpisodeTarget = (() => {
+    if (mediaType !== 'tv') return null;
+
+    if (episodes.length > 0) {
+      const nextInSeason = episodes.find((ep: any) => ep.episode_number === episodeNum + 1);
+      if (nextInSeason && !isFutureDate(nextInSeason.air_date)) {
+        return {
+          season: seasonNum,
+          episode: nextInSeason.episode_number,
+          title: nextInSeason.name || `Episode ${nextInSeason.episode_number}`,
+          isNextSeason: false,
+        };
+      }
+
+      const lastInSeason = episodes[episodes.length - 1]?.episode_number || 0;
+      if (episodeNum >= lastInSeason) {
+        const nextSeasonObj = seasons.find((s: any) => s.season_number === seasonNum + 1);
+        if (nextSeasonObj && !isFutureDate(nextSeasonObj.air_date)) {
+          return {
+            season: nextSeasonObj.season_number,
+            episode: 1,
+            title: nextSeasonObj.name || `Season ${nextSeasonObj.season_number} · E1`,
+            isNextSeason: true,
+          };
+        }
+      }
+      return null;
+    }
+
+    if (jikanEpisodes.length > 0) {
+      const nextJikan = jikanEpisodes.find((ep: any) => ep.mal_id === episodeNum + 1);
+      if (nextJikan) {
+        return {
+          season: seasonNum,
+          episode: nextJikan.mal_id,
+          title: nextJikan.title || `Episode ${nextJikan.mal_id}`,
+          isNextSeason: false,
+        };
+      }
+    }
+
+    return null;
+  })();
+
   useEffect(() => {
     if (!isOpen || !item || isBlockedFromPlayback || fallbackLayer !== 'primary') {
       setIframeLoaded(false);
@@ -139,34 +237,55 @@ export function PlayerModal({
     }
     setIframeLoaded(false);
     setShowSlowHint(false);
+    setHasLiveTelemetry(false);
+    hasLiveTelemetryRef.current = false;
+    setAutoNextCountdown(null);
     const slowTimer = setTimeout(() => {
       setShowSlowHint(true);
     }, 6000);
     return () => clearTimeout(slowTimer);
-  }, [isOpen, item?.id, activeSource, seasonNum, episodeNum, fallbackLayer, isBlockedFromPlayback]);
+  }, [
+    isOpen,
+    item?.id,
+    activeSource,
+    seasonNum,
+    episodeNum,
+    fallbackLayer,
+    isBlockedFromPlayback,
+    iframeReloadNonce,
+  ]);
 
   useEffect(() => {
     const handleResize = () => {
       setIsSidebarMinimized(window.innerWidth < 1024);
+      if (window.innerWidth < 1024) setIsTheaterMode(false);
     };
     window.addEventListener('resize', handleResize, { passive: true });
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    if (!showShortcuts) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (shortcutsRef.current && !shortcutsRef.current.contains(e.target as Node)) {
+        setShowShortcuts(false);
+      }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [showShortcuts]);
+
+  const resolveActiveDuration = () => {
+    if (durationRef.current > 30) return Math.round(durationRef.current);
+    if (mediaType === 'movie') return item?.runtime ? item.runtime * 60 : 7200;
+    return activeEpisode?.runtime ? activeEpisode.runtime * 60 : 2400;
+  };
 
   const recordLocalContinueWatching = (targetSeason: number, targetEpisode: number) => {
-    const elapsed = currentTimeRef.current;
+    const elapsed = Math.floor(currentTimeRef.current);
     if (!item || elapsed < 5 || isBlockedFromPlayback) return;
     const uid = auth.currentUser?.uid || null;
-    const duration = mediaType === 'movie' ? (item.runtime ? item.runtime * 60 : 7200) : 2400;
+    const duration = resolveActiveDuration();
     upsertWatchHistory(
       {
         id: item.id,
@@ -184,11 +303,33 @@ export function PlayerModal({
     );
   };
 
+  const persistLocalCheckpoint = (targetSeason: number, targetEpisode: number) => {
+    const elapsed = Math.floor(currentTimeRef.current);
+    if (!item || elapsed < 5 || isBlockedFromPlayback) return;
+    const uid = auth.currentUser?.uid || 'guest';
+    const currentKey = mediaType === 'movie' ? 'movie' : `s${targetSeason}e${targetEpisode}`;
+    const storageKey = `progress_${uid}_${item.id}_${currentKey}`;
+    const duration = resolveActiveDuration();
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          timestamp: elapsed,
+          duration,
+          lastUpdated: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    recordLocalContinueWatching(targetSeason, targetEpisode);
+  };
+
   const saveCurrentProgress = async (targetSeason = seasonNum, targetEpisode = episodeNum) => {
-    const elapsed = currentTimeRef.current;
+    const elapsed = Math.floor(currentTimeRef.current);
     if (!item || elapsed < 5) return;
 
-    recordLocalContinueWatching(targetSeason, targetEpisode);
+    persistLocalCheckpoint(targetSeason, targetEpisode);
     if (!auth.currentUser) return;
 
     const uid = auth.currentUser.uid;
@@ -197,7 +338,7 @@ export function PlayerModal({
         ? `${uid}_movie_${item.id}`
         : `${uid}_tv_${item.id}_s${targetSeason}_e${targetEpisode}`;
     const progressRef = doc(db, 'watchProgress', progressKey);
-    const duration = mediaType === 'movie' ? (item.runtime ? item.runtime * 60 : 7200) : 2400;
+    const duration = resolveActiveDuration();
 
     try {
       await setDoc(
@@ -225,6 +366,33 @@ export function PlayerModal({
     }
   };
 
+  const advanceToEpisode = (
+    targetSeason: number,
+    targetEpisode: number,
+    isNextSeason = false
+  ) => {
+    saveCurrentProgress(seasonNum, episodeNum);
+    setAutoNextCountdown(null);
+    autoPromptedKeyRef.current = null;
+    currentTimeRef.current = 0;
+    durationRef.current = 2400;
+    setInitialSeekTime(0);
+    setSyncedTimestamp(0);
+    setSyncedDuration(0);
+    setFallbackLayer('primary');
+
+    if (isNextSeason) {
+      setSeasonNum(targetSeason);
+      setEpisodeNum(targetEpisode);
+      loadEpisodes(targetSeason);
+    } else {
+      setEpisodeNum(targetEpisode);
+    }
+
+    onPlaybackPositionChange?.(targetSeason, targetEpisode);
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   // Load watch progress (supports both logged-in users and local guest resume)
   useEffect(() => {
     if (!isOpen || !item) return;
@@ -242,6 +410,11 @@ export function PlayerModal({
           const saved = parsed.timestamp || 0;
           if (!cancelled) {
             setInitialSeekTime(saved);
+            setSyncedTimestamp(saved);
+            if (parsed.duration && parsed.duration > 30) {
+              durationRef.current = parsed.duration;
+              setSyncedDuration(parsed.duration);
+            }
             currentTimeRef.current = saved;
           }
           return;
@@ -264,8 +437,14 @@ export function PlayerModal({
 
         if (!cancelled) {
           setWatchProgress(progress);
-          const savedTime = progress[currentKey]?.timestamp || 0;
+          const entry = progress[currentKey];
+          const savedTime = entry?.timestamp || 0;
           setInitialSeekTime(savedTime);
+          setSyncedTimestamp(savedTime);
+          if (entry?.duration && entry.duration > 30) {
+            durationRef.current = entry.duration;
+            setSyncedDuration(entry.duration);
+          }
           currentTimeRef.current = savedTime;
         }
       } catch (e) {
@@ -279,46 +458,185 @@ export function PlayerModal({
     };
   }, [isOpen, item?.id, mediaType, seasonNum, episodeNum]);
 
-  // Silent ref-backed playback tracker (avoids re-rendering modal tree every second)
+  // Listen to real playback telemetry from supporting embed iframes (VidLink / VidFast)
+  useEffect(() => {
+    if (!isOpen || !item || isBlockedFromPlayback || fallbackLayer !== 'primary') return;
+
+    const activeSeason = seasonNum;
+    const activeEpisodeNum = episodeNum;
+    const currentEpKey = `s${activeSeason}e${activeEpisodeNum}`;
+
+    const handleMessage = (event: MessageEvent) => {
+      const telemetry = parseEmbedTelemetry(event, item.id);
+      if (!telemetry) return;
+
+      if (!hasLiveTelemetryRef.current) {
+        hasLiveTelemetryRef.current = true;
+        setHasLiveTelemetry(true);
+      }
+
+      if (telemetry.duration && telemetry.duration > 30) {
+        durationRef.current = telemetry.duration;
+        setSyncedDuration(Math.round(telemetry.duration));
+      }
+
+      if (telemetry.currentTime !== undefined && telemetry.currentTime >= 0) {
+        currentTimeRef.current = telemetry.currentTime;
+      }
+
+      const now = Date.now();
+
+      if (telemetry.eventType === 'play') {
+        setAutoNextCountdown(null);
+      } else if (telemetry.eventType === 'pause' || telemetry.eventType === 'seeked') {
+        setSyncedTimestamp(Math.floor(currentTimeRef.current));
+        lastLocalPersistRef.current = now;
+        lastRemotePersistRef.current = now;
+        saveCurrentProgress(activeSeason, activeEpisodeNum);
+      } else if (telemetry.eventType === 'timeupdate') {
+        if (now - lastLocalPersistRef.current >= 5000) {
+          lastLocalPersistRef.current = now;
+          setSyncedTimestamp(Math.floor(currentTimeRef.current));
+          persistLocalCheckpoint(activeSeason, activeEpisodeNum);
+        }
+        if (auth.currentUser && now - lastRemotePersistRef.current >= 30000) {
+          lastRemotePersistRef.current = now;
+          saveCurrentProgress(activeSeason, activeEpisodeNum);
+        }
+        if (
+          mediaType === 'tv' &&
+          nextEpisodeTarget &&
+          durationRef.current > 60 &&
+          currentTimeRef.current / durationRef.current >= 0.96 &&
+          autoPromptedKeyRef.current !== currentEpKey
+        ) {
+          autoPromptedKeyRef.current = currentEpKey;
+          setAutoNextCountdown(10);
+        }
+      } else if (telemetry.eventType === 'ended') {
+        if (durationRef.current > 30 && currentTimeRef.current < durationRef.current * 0.9) {
+          currentTimeRef.current = durationRef.current;
+        }
+        setSyncedTimestamp(Math.floor(currentTimeRef.current));
+        saveCurrentProgress(activeSeason, activeEpisodeNum);
+        if (mediaType === 'tv' && nextEpisodeTarget) {
+          autoPromptedKeyRef.current = currentEpKey;
+          setAutoNextCountdown(10);
+        }
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [
+    isOpen,
+    item?.id,
+    mediaType,
+    seasonNum,
+    episodeNum,
+    fallbackLayer,
+    isBlockedFromPlayback,
+    nextEpisodeTarget,
+  ]);
+
+  // Fallback silent progress tracker only when embed server does not emit postMessage telemetry
   useEffect(() => {
     if (!isOpen || !item || isBlockedFromPlayback) return;
 
     const activeSeason = seasonNum;
-    const activeEpisode = episodeNum;
+    const activeEpisodeNum = episodeNum;
     let ticks = 0;
 
     const interval = setInterval(() => {
+      if (hasLiveTelemetryRef.current || !iframeLoaded) return;
+
       currentTimeRef.current += 1;
       ticks += 1;
 
-      const uid = auth.currentUser?.uid || 'guest';
       if (ticks % 5 === 0) {
-        const currentKey = mediaType === 'movie' ? 'movie' : `s${activeSeason}e${activeEpisode}`;
-        const storageKey = `progress_${uid}_${item.id}_${currentKey}`;
-        try {
-          localStorage.setItem(
-            storageKey,
-            JSON.stringify({
-              timestamp: currentTimeRef.current,
-              lastUpdated: new Date().toISOString(),
-            })
-          );
-        } catch {
-          // Ignore storage quota errors
-        }
-        recordLocalContinueWatching(activeSeason, activeEpisode);
+        persistLocalCheckpoint(activeSeason, activeEpisodeNum);
       }
 
       if (auth.currentUser && ticks % 30 === 0) {
-        saveCurrentProgress(activeSeason, activeEpisode);
+        saveCurrentProgress(activeSeason, activeEpisodeNum);
       }
     }, 1000);
 
     return () => {
       clearInterval(interval);
-      saveCurrentProgress(activeSeason, activeEpisode);
+      saveCurrentProgress(activeSeason, activeEpisodeNum);
     };
-  }, [isOpen, item?.id, mediaType, seasonNum, episodeNum, isBlockedFromPlayback]);
+  }, [isOpen, item?.id, mediaType, seasonNum, episodeNum, isBlockedFromPlayback, iframeLoaded]);
+
+  // TV auto-advance countdown timer
+  useEffect(() => {
+    if (autoNextCountdown === null || !nextEpisodeTarget) return;
+    if (autoNextCountdown <= 0) {
+      advanceToEpisode(
+        nextEpisodeTarget.season,
+        nextEpisodeTarget.episode,
+        nextEpisodeTarget.isNextSeason
+      );
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAutoNextCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [autoNextCountdown, nextEpisodeTarget]);
+
+  // Desktop keyboard shortcuts (F fullscreen, T theater, N next episode, Esc exit)
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        target?.closest('[role="listbox"]')
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (showShortcuts) {
+          setShowShortcuts(false);
+        } else if (isTheaterMode) {
+          setIsTheaterMode(false);
+        } else {
+          onClose();
+        }
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'f') {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else if (playerContainerRef.current?.requestFullscreen) {
+          playerContainerRef.current.requestFullscreen().catch(() => {});
+        }
+      } else if (key === 't' && window.innerWidth >= 1024) {
+        e.preventDefault();
+        setIsTheaterMode((prev) => !prev);
+      } else if (key === 'n' && mediaType === 'tv' && nextEpisodeTarget) {
+        e.preventDefault();
+        advanceToEpisode(
+          nextEpisodeTarget.season,
+          nextEpisodeTarget.episode,
+          nextEpisodeTarget.isNextSeason
+        );
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose, showShortcuts, isTheaterMode, mediaType, nextEpisodeTarget]);
 
   const loadComments = async (cancelledRef?: { current: boolean }) => {
     if (!item || !auth.currentUser) {
@@ -485,59 +803,37 @@ export function PlayerModal({
   const title = item.title || item.name;
   const isSignedIn = Boolean(user || auth.currentUser);
 
-  const STREAM_SERVERS = [
-    { id: 'vidlink.pro', label: 'Server 1', badge: 'Fast' },
-    { id: 'vidfast.vc', label: 'Server 2', badge: 'HD' },
-    { id: 'vidnest.fun', label: 'Server 3', badge: 'Clean' },
-    { id: 'viduki.net', label: 'Server 4', badge: 'Multi' },
-    { id: '2embed.cc', label: 'Backup', badge: 'Ads' },
-  ];
-
   const getNextServer = () => {
     const idx = STREAM_SERVERS.findIndex((s) => s.id === activeSource);
     return STREAM_SERVERS[(idx + 1) % STREAM_SERVERS.length];
   };
 
-  const getEmbedUrl = (source: string) => {
-    if (source === 'vidlink.pro') {
-      return mediaType === 'movie'
-        ? `https://vidlink.pro/movie/${item.id}?primaryColor=ff4500&secondaryColor=121c2d&iconColor=ffffff&autoplay=false`
-        : `https://vidlink.pro/tv/${item.id}/${seasonNum}/${episodeNum}?primaryColor=ff4500&secondaryColor=121c2d&iconColor=ffffff&autoplay=false`;
-    }
+  const finalEmbedUrl = buildEmbedUrl({
+    source: activeSource,
+    mediaType,
+    tmdbId: item.id,
+    season: seasonNum,
+    episode: episodeNum,
+    startAtSeconds: initialSeekTime,
+  });
 
-    if (source === 'vidfast.vc') {
-      return mediaType === 'movie'
-        ? `https://vidfast.vc/movie/${item.id}?theme=ff4500`
-        : `https://vidfast.vc/tv/${item.id}/${seasonNum}/${episodeNum}?theme=ff4500`;
+  const handleTogglePopupShield = () => {
+    const next = !popupShieldEnabled;
+    setPopupShieldEnabled(next);
+    try {
+      localStorage.setItem('mplotpoint_popup_shield', String(next));
+    } catch {
+      // Ignore storage errors
     }
-
-    if (source === 'vidnest.fun') {
-      return mediaType === 'movie'
-        ? `https://vidnest.fun/movie/${item.id}`
-        : `https://vidnest.fun/tv/${item.id}/${seasonNum}/${episodeNum}`;
-    }
-
-    if (source === 'viduki.net') {
-      return mediaType === 'movie'
-        ? `https://www.viduki.net/1/movie/${item.id}?color=ff4500`
-        : `https://www.viduki.net/1/tv/${item.id}/${seasonNum}/${episodeNum}?color=ff4500`;
-    }
-
-    if (source === '2embed.cc') {
-      return mediaType === 'movie'
-        ? `https://www.2embed.cc/embed/${item.id}`
-        : `https://www.2embed.cc/embedtv/${item.id}&s=${seasonNum}&e=${episodeNum}`;
-    }
-
-    return mediaType === 'movie'
-      ? `https://vidlink.pro/movie/${item.id}?primaryColor=ff4500&secondaryColor=121c2d&iconColor=ffffff&autoplay=false`
-      : `https://vidlink.pro/tv/${item.id}/${seasonNum}/${episodeNum}?primaryColor=ff4500&secondaryColor=121c2d&iconColor=ffffff&autoplay=false`;
+    setInitialSeekTime(currentTimeRef.current);
+    setIframeReloadNonce((n) => n + 1);
+    onNotify?.(
+      next
+        ? 'Popup Shield enabled — ad popups blocked'
+        : 'Popup Shield disabled for this stream',
+      'info'
+    );
   };
-
-  let finalEmbedUrl = getEmbedUrl(activeSource);
-  if (initialSeekTime > 10) {
-    finalEmbedUrl += (finalEmbedUrl.includes('?') ? '&' : '?') + `t=${initialSeekTime}`;
-  }
 
   const handleLike = async () => {
     if (!auth.currentUser) {
@@ -720,6 +1016,10 @@ export function PlayerModal({
   };
 
   const handleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return;
+    }
     const el = playerContainerRef.current;
     if (el?.requestFullscreen) {
       el.requestFullscreen().catch(() => {});
@@ -735,7 +1035,7 @@ export function PlayerModal({
         <div className="flex flex-1 overflow-hidden flex-col lg:flex-row">
           {/* Main Scroll Container (Single unified scroll on mobile, independent pane on desktop) */}
           <div ref={mainScrollRef} className="flex-1 flex flex-col overflow-y-auto bg-bg-base min-h-0">
-            {/* Compact Top Navigation Bar above video for clean non-overlapping Back button */}
+            {/* Compact Top Navigation Bar above video for clean non-overlapping controls */}
             <div className="flex items-center justify-between gap-3 px-3 sm:px-6 py-2 bg-surface border-b border-white/[0.06] shrink-0">
               <button
                 type="button"
@@ -751,210 +1051,372 @@ export function PlayerModal({
                 {mediaType === 'tv' ? ` · S${seasonNum}E${episodeNum}` : ''}
               </span>
 
-              <button
-                type="button"
-                className="min-h-[40px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                onClick={handleFullscreen}
-              >
-                <Expand className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Fullscreen</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div ref={shortcutsRef} className="relative hidden lg:block">
+                  <button
+                    type="button"
+                    aria-label="Keyboard shortcuts"
+                    aria-expanded={showShortcuts}
+                    onClick={() => setShowShortcuts((s) => !s)}
+                    className={`min-h-[40px] min-w-[40px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center cursor-pointer transition-colors ${
+                      showShortcuts
+                        ? 'bg-accent/20 text-accent'
+                        : 'bg-white/5 hover:bg-white/10 text-text-secondary hover:text-white'
+                    }`}
+                  >
+                    <Keyboard className="w-4 h-4" />
+                  </button>
+
+                  {showShortcuts && (
+                    <div className="absolute right-0 top-full mt-2 w-56 bg-surface-elevated border border-white/15 rounded-xl p-3 shadow-[0_18px_44px_rgba(0,0,0,0.8)] z-50 animate-slideDown text-xs">
+                      <div className="font-display font-bold text-white mb-2">
+                        Keyboard Shortcuts
+                      </div>
+                      <div className="space-y-1.5 text-text-secondary">
+                        <div className="flex items-center justify-between">
+                          <span>Fullscreen</span>
+                          <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono text-[11px]">
+                            F
+                          </kbd>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span>Theater Mode</span>
+                          <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono text-[11px]">
+                            T
+                          </kbd>
+                        </div>
+                        {mediaType === 'tv' && (
+                          <div className="flex items-center justify-between">
+                            <span>Next Episode</span>
+                            <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono text-[11px]">
+                              N
+                            </kbd>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between">
+                          <span>Close / Exit Theater</span>
+                          <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono text-[11px]">
+                            Esc
+                          </kbd>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  aria-label={isTheaterMode ? 'Exit theater mode' : 'Enter theater mode'}
+                  className={`hidden lg:inline-flex min-h-[40px] px-3 rounded-lg text-xs font-semibold items-center gap-1.5 cursor-pointer transition-colors ${
+                    isTheaterMode
+                      ? 'bg-accent text-white'
+                      : 'bg-white/5 hover:bg-white/10 text-white'
+                  }`}
+                  onClick={() => setIsTheaterMode((prev) => !prev)}
+                >
+                  {isTheaterMode ? (
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelRightClose className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isTheaterMode ? 'Default' : 'Theater'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="min-h-[40px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  onClick={handleFullscreen}
+                >
+                  <Expand className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Fullscreen</span>
+                </button>
+              </div>
             </div>
 
             {/* Video Player */}
-            <div
-              ref={playerContainerRef}
-              className="w-full relative pb-[56.25%] bg-black shrink-0"
-            >
-              {isBlockedFromPlayback ? (
-                fallbackLayer === 'trailer' && trailerKey ? (
+            <div ref={playerContainerRef} className="w-full bg-black shrink-0 relative">
+              <div
+                className="relative w-full aspect-video mx-auto bg-black"
+                style={
+                  isTheaterMode
+                    ? { maxWidth: 'min(100%, calc(76vh * 16 / 9))' }
+                    : undefined
+                }
+              >
+                {isBlockedFromPlayback ? (
+                  fallbackLayer === 'trailer' && trailerKey ? (
+                    <div className="absolute inset-0 flex flex-col bg-modal-bg">
+                      <div className="flex-1 relative">
+                        <iframe
+                          src={`https://www.youtube.com/embed/${trailerKey}?rel=0&modestbranding=1&autoplay=1`}
+                          allowFullScreen
+                          title={`${title} Official Trailer`}
+                          className="absolute inset-0 w-full h-full border-none"
+                        />
+                      </div>
+                      <div className="bg-accent/10 border-t border-accent/20 p-2 flex items-center justify-center gap-3">
+                        <Youtube className="w-4 h-4 text-accent" />
+                        <span className="text-xs font-medium text-white">
+                          Playing official trailer.
+                        </span>
+                        <button
+                          type="button"
+                          className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded text-xs font-bold cursor-pointer"
+                          onClick={() => setFallbackLayer('primary')}
+                        >
+                          Back to Release Info
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center p-5 sm:p-8 text-center bg-modal-bg">
+                      <div className="w-12 h-12 rounded-full bg-accent/15 border border-accent/25 flex items-center justify-center text-accent mb-3">
+                        <Clock className="w-6 h-6" />
+                      </div>
+                      <h3 className="font-display text-lg sm:text-xl font-bold text-white mb-1.5">
+                        {isUnreleasedEpisode ? 'Episode Not Yet Aired' : 'Not Yet Released'}
+                      </h3>
+                      <p className="text-text-secondary text-xs sm:text-sm max-w-md leading-relaxed mb-5">
+                        {isUnreleasedEpisode ? (
+                          <>
+                            Episode {episodeNum}
+                            {activeEpisode?.name ? ` (${activeEpisode.name})` : ''}{' '}
+                            {formatReleaseDate(activeEpisode?.air_date)
+                              ? `is scheduled to air on ${formatReleaseDate(activeEpisode?.air_date)}.`
+                              : 'has not aired yet and is not available to stream.'}
+                          </>
+                        ) : (
+                          <>
+                            {title} ({releaseInfo.statusText})
+                            {releaseInfo.formattedDate
+                              ? ` is scheduled for release on ${releaseInfo.formattedDate}.`
+                              : ' has not been released yet.'}{' '}
+                            Streaming will unlock once it becomes available.
+                          </>
+                        )}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
+                        {trailerKey ? (
+                          <button
+                            type="button"
+                            onClick={() => setFallbackLayer('trailer')}
+                            className="bg-accent text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 hover:opacity-95 cursor-pointer"
+                          >
+                            <Youtube className="w-4 h-4" /> Watch Official Trailer
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="bg-white/10 hover:bg-white/15 text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-semibold cursor-pointer"
+                        >
+                          Back to Browse
+                        </button>
+                      </div>
+                    </div>
+                  )
+                ) : fallbackLayer === 'primary' ? (
+                  <div className="absolute inset-0">
+                    <iframe
+                      key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}-${popupShieldEnabled ? 'shield' : 'raw'}-${iframeReloadNonce}`}
+                      src={finalEmbedUrl}
+                      sandbox={popupShieldEnabled ? SANDBOX_SHIELD_ATTR : undefined}
+                      allowFullScreen
+                      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                      referrerPolicy="origin"
+                      title={`${title} Video Player`}
+                      onLoad={() => {
+                        setIframeLoaded(true);
+                        setShowSlowHint(false);
+                      }}
+                      className="absolute top-0 left-0 w-full h-full border-none"
+                    />
+                    {!iframeLoaded && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 pointer-events-none gap-3 px-4 text-center overflow-hidden">
+                        {(activeEpisode?.still_path || item.backdrop_path || item.poster_path) && (
+                          <img
+                            src={
+                              getTmdbImageUrl(
+                                activeEpisode?.still_path || item.backdrop_path || item.poster_path,
+                                'w780'
+                              ) || undefined
+                            }
+                            alt=""
+                            aria-hidden="true"
+                            referrerPolicy="no-referrer"
+                            className="absolute inset-0 w-full h-full object-cover opacity-35"
+                          />
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/55 to-black/75" />
+                        <Loader2 className="w-8 h-8 text-accent animate-spin relative z-10" />
+                        <span className="text-xs sm:text-sm text-text-secondary font-medium relative z-10">
+                          Connecting to{' '}
+                          {STREAM_SERVERS.find((s) => s.id === activeSource)?.label || 'Server'}...
+                        </span>
+                        {showSlowHint && (
+                          <div className="pointer-events-auto relative z-10 flex flex-wrap items-center justify-center gap-2 mt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = getNextServer();
+                                setActiveSource(next.id);
+                                setFallbackLayer('primary');
+                              }}
+                              className="bg-surface-elevated border border-white/15 hover:border-accent text-white px-4 min-h-[38px] rounded-full text-xs font-semibold cursor-pointer transition-colors"
+                            >
+                              Taking too long? Switch to {getNextServer().label}
+                            </button>
+                            {popupShieldEnabled && (
+                              <button
+                                type="button"
+                                onClick={handleTogglePopupShield}
+                                className="bg-white/10 hover:bg-white/15 text-text-secondary hover:text-white px-3.5 min-h-[38px] rounded-full text-xs font-medium cursor-pointer transition-colors"
+                              >
+                                Try without Shield
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TV End-of-Episode Auto-Advance Prompt */}
+                    {autoNextCountdown !== null && nextEpisodeTarget && (
+                      <div className="absolute bottom-3 right-3 sm:bottom-5 sm:right-5 z-20 w-[calc(100%-1.5rem)] sm:w-[320px] rounded-2xl bg-[#0c1420]/95 backdrop-blur-md border border-white/15 p-3.5 shadow-[0_18px_40px_rgba(0,0,0,0.85)] animate-slideDown">
+                        <div className="flex items-start justify-between gap-2 mb-2">
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold text-accent uppercase tracking-wider tabular-nums">
+                              Up Next · Starting in {autoNextCountdown}s
+                            </div>
+                            <div className="font-display text-sm font-bold text-white truncate mt-0.5">
+                              S{nextEpisodeTarget.season} · E{nextEpisodeTarget.episode} —{' '}
+                              {nextEpisodeTarget.title}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label="Cancel auto-advance"
+                            onClick={() => setAutoNextCountdown(null)}
+                            className="text-text-secondary hover:text-white p-1 rounded cursor-pointer shrink-0"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden mb-3">
+                          <div
+                            className="h-full w-full bg-accent origin-left transition-transform duration-1000 ease-linear"
+                            style={{
+                              transform: `scaleX(${Math.max(0, Math.min(1, autoNextCountdown / 10))})`,
+                            }}
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              advanceToEpisode(
+                                nextEpisodeTarget.season,
+                                nextEpisodeTarget.episode,
+                                nextEpisodeTarget.isNextSeason
+                              )
+                            }
+                            className="flex-1 min-h-[38px] rounded-full bg-accent text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:opacity-95 cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" /> Play Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAutoNextCountdown(null)}
+                            className="px-4 min-h-[38px] rounded-full bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : fallbackLayer === 'official' ? (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-modal-bg">
+                    <AlertCircle className="w-9 h-9 text-accent mb-2.5" />
+                    <h3 className="font-display text-base sm:text-lg font-bold mb-1.5">
+                      Media Unavailable on Primary Source
+                    </h3>
+                    <p className="text-text-secondary text-xs sm:text-sm mb-4 max-w-md">
+                      Try another server below or watch on an official platform.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2.5">
+                      {jikanStreaming.map((s: any, idx: number) => (
+                        <a
+                          key={idx}
+                          href={s.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="bg-accent text-white px-4 min-h-[40px] rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 hover:opacity-95"
+                        >
+                          Watch on {s.name} <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      ))}
+                    </div>
+                    {trailerKey && (
+                      <button
+                        type="button"
+                        className="mt-4 text-text-secondary hover:text-white text-xs sm:text-sm underline cursor-pointer min-h-[36px]"
+                        onClick={() => setFallbackLayer('trailer')}
+                      >
+                        Watch Trailer Instead
+                      </button>
+                    )}
+                  </div>
+                ) : fallbackLayer === 'trailer' ? (
                   <div className="absolute inset-0 flex flex-col bg-modal-bg">
                     <div className="flex-1 relative">
                       <iframe
-                        src={`https://www.youtube.com/embed/${trailerKey}?rel=0&modestbranding=1&autoplay=1`}
+                        src={
+                          trailerKey
+                            ? `https://www.youtube.com/embed/${trailerKey}?rel=0&modestbranding=1`
+                            : jikan.getTrailerUrl(jikanAnime) || undefined
+                        }
                         allowFullScreen
-                        title={`${title} Official Trailer`}
+                        title={`${title} Trailer`}
                         className="absolute inset-0 w-full h-full border-none"
                       />
                     </div>
                     <div className="bg-accent/10 border-t border-accent/20 p-2 flex items-center justify-center gap-3">
                       <Youtube className="w-4 h-4 text-accent" />
-                      <span className="text-xs font-medium text-white">
-                        Playing official trailer.
-                      </span>
+                      <span className="text-xs font-medium text-white">Showing trailer.</span>
                       <button
                         type="button"
                         className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded text-xs font-bold cursor-pointer"
                         onClick={() => setFallbackLayer('primary')}
                       >
-                        Back to Release Info
+                        Retry Servers
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center p-5 sm:p-8 text-center bg-modal-bg">
-                    <div className="w-12 h-12 rounded-full bg-accent/15 border border-accent/25 flex items-center justify-center text-accent mb-3">
-                      <Clock className="w-6 h-6" />
-                    </div>
-                    <h3 className="font-display text-lg sm:text-xl font-bold text-white mb-1.5">
-                      {isUnreleasedEpisode ? 'Episode Not Yet Aired' : 'Not Yet Released'}
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-modal-bg">
+                    <AlertCircle className="w-10 h-10 text-red-500 mb-2.5" />
+                    <h3 className="font-display text-lg sm:text-xl font-bold mb-1.5">
+                      Source Unavailable
                     </h3>
-                    <p className="text-text-secondary text-xs sm:text-sm max-w-md leading-relaxed mb-5">
-                      {isUnreleasedEpisode ? (
-                        <>
-                          Episode {episodeNum}
-                          {activeEpisode?.name ? ` (${activeEpisode.name})` : ''}{' '}
-                          {formatReleaseDate(activeEpisode?.air_date)
-                            ? `is scheduled to air on ${formatReleaseDate(activeEpisode?.air_date)}.`
-                            : 'has not aired yet and is not available to stream.'}
-                        </>
-                      ) : (
-                        <>
-                          {title} ({releaseInfo.statusText})
-                          {releaseInfo.formattedDate
-                            ? ` is scheduled for release on ${releaseInfo.formattedDate}.`
-                            : ' has not been released yet.'}{' '}
-                          Streaming will unlock once it becomes available.
-                        </>
-                      )}
+                    <p className="text-text-secondary text-xs sm:text-sm mb-5 max-w-md">
+                      Switch to Server 2, 3, or 4 below, or retry the primary source.
                     </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      {trailerKey ? (
-                        <button
-                          type="button"
-                          onClick={() => setFallbackLayer('trailer')}
-                          className="bg-accent text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 hover:opacity-95 cursor-pointer"
-                        >
-                          <Youtube className="w-4 h-4" /> Watch Official Trailer
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={onClose}
-                        className="bg-white/10 hover:bg-white/15 text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-semibold cursor-pointer"
-                      >
-                        Back to Browse
-                      </button>
-                    </div>
-                  </div>
-                )
-              ) : fallbackLayer === 'primary' ? (
-                <div className="absolute inset-0">
-                  <iframe
-                    key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}`}
-                    src={finalEmbedUrl}
-                    allowFullScreen
-                    allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                    referrerPolicy="origin"
-                    title={`${title} Video Player`}
-                    onLoad={() => {
-                      setIframeLoaded(true);
-                      setShowSlowHint(false);
-                    }}
-                    className="absolute top-0 left-0 w-full h-full border-none"
-                  />
-                  {!iframeLoaded && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/75 pointer-events-none gap-3 px-4 text-center">
-                      <Loader2 className="w-8 h-8 text-accent animate-spin" />
-                      <span className="text-xs sm:text-sm text-text-secondary font-medium">
-                        Connecting to{' '}
-                        {STREAM_SERVERS.find((s) => s.id === activeSource)?.label || 'Server'}...
-                      </span>
-                      {showSlowHint && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = getNextServer();
-                            setActiveSource(next.id);
-                            setFallbackLayer('primary');
-                          }}
-                          className="pointer-events-auto mt-1 bg-surface-elevated border border-white/15 hover:border-accent text-white px-4 min-h-[38px] rounded-full text-xs font-semibold cursor-pointer transition-colors"
-                        >
-                          Taking too long? Switch to {getNextServer().label}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : fallbackLayer === 'official' ? (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-modal-bg">
-                  <AlertCircle className="w-9 h-9 text-accent mb-2.5" />
-                  <h3 className="font-display text-base sm:text-lg font-bold mb-1.5">
-                    Media Unavailable on Primary Source
-                  </h3>
-                  <p className="text-text-secondary text-xs sm:text-sm mb-4 max-w-md">
-                    Try another server below or watch on an official platform.
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2.5">
-                    {jikanStreaming.map((s: any, idx: number) => (
-                      <a
-                        key={idx}
-                        href={s.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="bg-accent text-white px-4 min-h-[40px] rounded-full text-xs sm:text-sm font-bold flex items-center gap-2 hover:opacity-95"
-                      >
-                        Watch on {s.name} <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    ))}
-                  </div>
-                  {trailerKey && (
                     <button
                       type="button"
-                      className="mt-4 text-text-secondary hover:text-white text-xs sm:text-sm underline cursor-pointer min-h-[36px]"
-                      onClick={() => setFallbackLayer('trailer')}
-                    >
-                      Watch Trailer Instead
-                    </button>
-                  )}
-                </div>
-              ) : fallbackLayer === 'trailer' ? (
-                <div className="absolute inset-0 flex flex-col bg-modal-bg">
-                  <div className="flex-1 relative">
-                    <iframe
-                      src={
-                        trailerKey
-                          ? `https://www.youtube.com/embed/${trailerKey}?rel=0&modestbranding=1`
-                          : jikan.getTrailerUrl(jikanAnime) || undefined
-                      }
-                      allowFullScreen
-                      title={`${title} Trailer`}
-                      className="absolute inset-0 w-full h-full border-none"
-                    />
-                  </div>
-                  <div className="bg-accent/10 border-t border-accent/20 p-2 flex items-center justify-center gap-3">
-                    <Youtube className="w-4 h-4 text-accent" />
-                    <span className="text-xs font-medium text-white">
-                      Showing trailer.
-                    </span>
-                    <button
-                      type="button"
-                      className="bg-white/10 hover:bg-white/20 px-3 py-1 rounded text-xs font-bold cursor-pointer"
+                      className="bg-white/10 hover:bg-white/15 text-white px-6 min-h-[44px] rounded-full text-sm font-bold flex items-center gap-2 cursor-pointer"
                       onClick={() => setFallbackLayer('primary')}
                     >
-                      Retry Servers
+                      <RefreshCw className="w-4 h-4" /> Retry Primary Source
                     </button>
                   </div>
-                </div>
-              ) : (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-modal-bg">
-                  <AlertCircle className="w-10 h-10 text-red-500 mb-2.5" />
-                  <h3 className="font-display text-lg sm:text-xl font-bold mb-1.5">Source Unavailable</h3>
-                  <p className="text-text-secondary text-xs sm:text-sm mb-5 max-w-md">
-                    Switch to Server 2, 3, or 4 below, or retry the primary source.
-                  </p>
-                  <button
-                    type="button"
-                    className="bg-white/10 hover:bg-white/15 text-white px-6 min-h-[44px] rounded-full text-sm font-bold flex items-center gap-2 cursor-pointer"
-                    onClick={() => setFallbackLayer('primary')}
-                  >
-                    <RefreshCw className="w-4 h-4" /> Retry Primary Source
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {/* Responsive Server Switcher & Quality Bar (hidden for unreleased titles/episodes) */}
+            {/* Responsive Unified Server, Popup Shield, Quality & Next Episode Bar */}
             {isBlockedFromPlayback ? (
               <div className="bg-surface border-b border-white/[0.08] px-3 sm:px-6 py-2.5 flex items-center justify-between gap-3 flex-wrap shrink-0">
                 <div className="flex items-center gap-2 text-xs text-text-secondary">
@@ -988,13 +1450,13 @@ export function PlayerModal({
                 )}
               </div>
             ) : (
-              <div className="bg-surface border-b border-white/[0.08] px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
+              <div className="bg-surface border-b border-white/[0.08] px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <StylizedSelect
                     ariaLabel="Select stream server"
                     menuTitle="Stream Servers"
                     align="left"
-                    minMenuWidth="min-w-[196px]"
+                    minMenuWidth="min-w-[200px]"
                     value={activeSource}
                     prefix={
                       <>
@@ -1008,49 +1470,94 @@ export function PlayerModal({
                       badge: src.badge,
                     }))}
                     onChange={(nextSource) => {
+                      setInitialSeekTime(currentTimeRef.current);
                       setActiveSource(nextSource);
                       setFallbackLayer('primary');
                     }}
                   />
 
-                  {initialSeekTime > 10 && (
-                    <span className="text-[11px] text-text-secondary tabular-nums hidden md:inline whitespace-nowrap">
-                      Resumed {Math.floor(initialSeekTime / 60)}:
-                      {(initialSeekTime % 60).toString().padStart(2, '0')}
+                  <button
+                    type="button"
+                    onClick={handleTogglePopupShield}
+                    aria-pressed={popupShieldEnabled}
+                    title={
+                      popupShieldEnabled
+                        ? 'Popup Shield active — click to allow provider popups if stream fails'
+                        : 'Popup Shield off — click to block ad popups'
+                    }
+                    className={`min-h-[36px] px-2.5 sm:px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      popupShieldEnabled
+                        ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-300 hover:border-emerald-400'
+                        : 'bg-surface-elevated border-white/10 text-text-secondary hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    {popupShieldEnabled ? (
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {popupShieldEnabled ? 'Shield On' : 'Shield Off'}
                     </span>
-                  )}
+                    <span className="sm:hidden">Shield</span>
+                  </button>
+
+                  {hasLiveTelemetry && syncedTimestamp > 5 ? (
+                    <span className="text-[11px] text-text-secondary tabular-nums hidden xl:inline whitespace-nowrap">
+                      Synced · {formatClock(syncedTimestamp)}
+                      {syncedDuration > 30 ? ` / ${formatClock(syncedDuration)}` : ''}
+                    </span>
+                  ) : initialSeekTime > 10 ? (
+                    <span className="text-[11px] text-text-secondary tabular-nums hidden xl:inline whitespace-nowrap">
+                      Resumed {formatClock(initialSeekTime)}
+                    </span>
+                  ) : null}
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
                   <StylizedSelect
-                    ariaLabel="Preferred video quality"
-                    menuTitle="Stream Quality"
+                    ariaLabel="Playback bandwidth preference"
+                    menuTitle="Quality Mode"
+                    menuFooter="Exact stream resolution adjusts inside the player gear."
+                    minMenuWidth="min-w-[210px]"
                     value={quality}
                     prefix={
                       <>
                         <SlidersHorizontal className="w-3.5 h-3.5 text-accent" />
-                        <span className="hidden sm:inline">Quality:</span>
+                        <span className="hidden sm:inline">Mode:</span>
                       </>
                     }
-                    options={[
-                      { value: '2160', label: '4K', badge: 'UHD' },
-                      { value: '1080', label: '1080p', badge: 'FHD' },
-                      { value: '720', label: '720p', badge: 'HD' },
-                      { value: '480', label: '480p', badge: 'SD' },
-                      { value: '360', label: '360p', badge: 'Saver' },
-                    ]}
+                    options={QUALITY_PRESET_OPTIONS}
                     onChange={(newQuality) => {
-                      setQuality(newQuality);
+                      const preset = normalizeQualityPreset(newQuality);
+                      setQuality(preset);
                       try {
-                        localStorage.setItem('preferred_quality', newQuality);
+                        localStorage.setItem('preferred_quality', preset);
                       } catch {
                         // Ignore storage errors
                       }
-                      setInitialSeekTime(currentTimeRef.current);
-                      const label = newQuality === '2160' ? '4K' : `${newQuality}p`;
-                      onNotify?.(`Quality preference set to ${label}`, 'info');
+                      onNotify?.(`Quality mode set to ${getQualityPresetLabel(preset)}`, 'info');
                     }}
                   />
+
+                  {mediaType === 'tv' && nextEpisodeTarget && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        advanceToEpisode(
+                          nextEpisodeTarget.season,
+                          nextEpisodeTarget.episode,
+                          nextEpisodeTarget.isNextSeason
+                        )
+                      }
+                      title={`Next: S${nextEpisodeTarget.season}·E${nextEpisodeTarget.episode}`}
+                      className="bg-accent text-white px-2.5 sm:px-3.5 min-h-[36px] rounded-full text-xs font-bold inline-flex items-center gap-1.5 hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap"
+                    >
+                      <SkipForward className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Next Ep</span>
+                      <span className="sm:hidden">Next</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1191,10 +1698,7 @@ export function PlayerModal({
                         }))}
                         onChange={(val) => {
                           const nextSeason = parseInt(val, 10);
-                          setSeasonNum(nextSeason);
-                          setEpisodeNum(1);
-                          setFallbackLayer('primary');
-                          loadEpisodes(nextSeason);
+                          advanceToEpisode(nextSeason, 1, true);
                         }}
                       />
                     )}
@@ -1234,9 +1738,7 @@ export function PlayerModal({
                                   isActive ? 'border-accent bg-accent/10' : 'border-white/10'
                                 } ${isWatched ? 'opacity-65' : ''}`}
                                 onClick={() => {
-                                  setEpisodeNum(ep.episode_number);
-                                  setFallbackLayer('primary');
-                                  mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                                  advanceToEpisode(seasonNum, ep.episode_number, false);
                                 }}
                               >
                                 <div className="w-[120px] md:w-full h-full md:h-[145px] relative shrink-0 bg-surface-elevated">
@@ -1307,8 +1809,7 @@ export function PlayerModal({
                                   isActive ? 'border-accent bg-accent/10' : 'border-white/10'
                                 }`}
                                 onClick={() => {
-                                  setEpisodeNum(epNum);
-                                  mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                                  advanceToEpisode(seasonNum, epNum, false);
                                 }}
                               >
                                 <div className="w-[120px] md:w-full h-full md:h-[145px] relative shrink-0 bg-surface-elevated flex items-center justify-center">
@@ -1513,8 +2014,12 @@ export function PlayerModal({
             </div>
           </div>
 
-          {/* Desktop Sidebar */}
-          <div className="hidden lg:flex w-[360px] bg-surface border-l border-white/10 flex-col shrink-0">
+          {/* Desktop Sidebar (collapses in Theater Mode) */}
+          <div
+            className={`hidden ${
+              isTheaterMode ? '' : 'lg:flex'
+            } w-[360px] bg-surface border-l border-white/10 flex-col shrink-0`}
+          >
             <div className="p-5 text-base font-bold flex items-center gap-2 shrink-0">
               <PlayCircle className="w-5 h-5 text-accent" />
               <span className="font-display">Up Next</span>

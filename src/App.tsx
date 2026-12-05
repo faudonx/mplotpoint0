@@ -367,6 +367,10 @@ export default function App() {
             mediaType={activeMediaType}
             initialSeason={activeSeason}
             initialEpisode={activeEpisode}
+            onPlaybackPositionChange={(s: number, e: number) => {
+              setActiveSeason(s);
+              setActiveEpisode(e);
+            }}
             onOpenDetail={handleOpenDetail}
             onShowRestricted={handleShowRestricted}
             onShowConfirm={handleShowConfirm}

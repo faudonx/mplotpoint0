@@ -17,6 +17,7 @@ interface StylizedSelectProps {
   align?: 'left' | 'right';
   size?: 'sm' | 'md';
   minMenuWidth?: string;
+  menuFooter?: string;
 }
 
 export function StylizedSelect({
@@ -29,6 +30,7 @@ export function StylizedSelect({
   align = 'right',
   size = 'sm',
   minMenuWidth = 'min-w-[184px]',
+  menuFooter,
 }: StylizedSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -143,6 +145,12 @@ export function StylizedSelect({
               );
             })}
           </div>
+
+          {menuFooter && (
+            <div className="px-2.5 pt-2 pb-1 mt-1 text-[11px] leading-snug text-text-secondary border-t border-white/[0.06]">
+              {menuFooter}
+            </div>
+          )}
         </div>
       )}
     </div>
