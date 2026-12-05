@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
-  Expand,
   ThumbsUp,
   ThumbsDown,
   Share2,
@@ -10,7 +9,6 @@ import {
   List,
   PlayCircle,
   Loader2,
-  Calendar,
   Star,
   ChevronDown,
   ChevronUp,
@@ -997,17 +995,6 @@ export function PlayerModal({
     }, 450);
   };
 
-  const handleFullscreen = () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-      return;
-    }
-    const el = playerContainerRef.current;
-    if (el?.requestFullscreen) {
-      el.requestFullscreen().catch(() => {});
-    }
-  };
-
   const userInitial =
     userData?.nickname?.charAt(0).toUpperCase() || auth.currentUser?.email?.charAt(0).toUpperCase() || 'U';
 
@@ -1106,11 +1093,12 @@ export function PlayerModal({
 
                 <button
                   type="button"
-                  className="min-h-[40px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  onClick={handleFullscreen}
+                  aria-label="Share title"
+                  title="Share"
+                  className="min-h-[40px] min-w-[40px] px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-white flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                  onClick={handleShare}
                 >
-                  <Expand className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Fullscreen</span>
+                  <Share2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -1633,68 +1621,82 @@ export function PlayerModal({
 
             {/* Info Section */}
             <div className="p-4 sm:p-6 md:px-8">
-              <h2 className="font-display text-xl sm:text-2xl font-bold mb-2">
-                {title}
-                {mediaType === 'tv' ? ` — S${seasonNum} · E${episodeNum}` : ''}
-              </h2>
-              <div className="flex items-center gap-4 sm:gap-6 text-text-secondary text-xs sm:text-sm mb-4 flex-wrap tabular-nums">
-                <span className="flex items-center gap-1.5">
-                  <PlayCircle className="w-4 h-4" /> {stableViews}M views
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <Calendar className="w-4 h-4" />{' '}
-                  {item.release_date?.slice(0, 10) || item.first_air_date?.slice(0, 10) || 'N/A'}
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <Star className="w-4 h-4 text-[#ffb400] fill-current" />{' '}
-                  {item.vote_average?.toFixed(1) || 'N/A'} / 10
-                </span>
-              </div>
+              {/* Streamlined Stats & Quick Actions in a single, non-wrapping row */}
+              <div className="flex items-center justify-between gap-2 sm:gap-4 pb-3.5 mb-5 border-b border-white/10 overflow-x-auto no-scrollbar">
+                {/* Stats (Views & Rating - Vertically Stacked to save space) */}
+                <div className="flex items-center gap-2.5 sm:gap-4 shrink-0 tabular-nums">
+                  {/* Stacked Views */}
+                  <div className="flex flex-col items-center justify-center text-center">
+                    <span className="text-xs sm:text-sm font-bold text-white flex items-center gap-1">
+                      <PlayCircle className="w-3.5 h-3.5 text-text-secondary shrink-0" />
+                      <span>{stableViews}M</span>
+                    </span>
+                    <span className="text-[10px] text-text-secondary leading-tight -mt-0.5">views</span>
+                  </div>
 
-              {/* Interaction Bar (Auth-gated for Likes, Dislike, Watchlist; Share open for all) */}
-              <div className="flex gap-2.5 py-3.5 border-y border-white/10 mb-5 flex-wrap">
-                <button
-                  type="button"
-                  className={`border px-4 sm:px-5 min-h-[44px] rounded-full cursor-pointer flex items-center gap-2 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
-                    userLiked
-                      ? 'bg-accent border-accent text-white'
-                      : 'bg-transparent border-white/15 text-white hover:border-accent'
-                  }`}
-                  onClick={handleLike}
-                >
-                  <ThumbsUp className={`w-4 h-4 ${userLiked ? 'fill-current' : ''}`} /> {likeCount}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Dislike"
-                  className={`border px-4 min-h-[44px] rounded-full cursor-pointer flex items-center gap-2 text-sm transition-colors ${
-                    userDisliked
-                      ? 'bg-white/15 border-white/30 text-white'
-                      : 'bg-transparent border-white/15 text-white hover:border-accent'
-                  }`}
-                  onClick={handleDislike}
-                >
-                  <ThumbsDown className={`w-4 h-4 ${userDisliked ? 'fill-current' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  className="bg-transparent border border-white/15 text-white px-4 sm:px-5 min-h-[44px] rounded-full cursor-pointer flex items-center gap-2 text-xs sm:text-sm font-medium transition-colors hover:border-accent"
-                  onClick={handleShare}
-                >
-                  <Share2 className="w-4 h-4" /> Share
-                </button>
-                <button
-                  type="button"
-                  className={`border px-4 sm:px-5 min-h-[44px] rounded-full cursor-pointer flex items-center gap-2 text-xs sm:text-sm font-medium transition-colors ${
-                    inWatchlist
-                      ? 'bg-accent border-accent text-white'
-                      : 'bg-transparent border-white/15 text-white hover:border-accent'
-                  }`}
-                  onClick={handleWatchlist}
-                >
-                  {inWatchlist ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                  {inWatchlist ? 'In List' : 'Add to List'}
-                </button>
+                  <div className="w-px h-6 bg-white/10 shrink-0" />
+
+                  {/* Stacked Rating */}
+                  <div className="flex flex-col items-center justify-center text-center">
+                    <span className="text-xs sm:text-sm font-bold text-white flex items-center gap-1">
+                      <Star className="w-3.5 h-3.5 text-[#ffb400] fill-current shrink-0" />
+                      <span>{item.vote_average?.toFixed(1) || 'N/A'}</span>
+                    </span>
+                    <span className="text-[10px] text-text-secondary leading-tight -mt-0.5">/ 10</span>
+                  </div>
+                </div>
+
+                {/* Quick Actions (Unified Like/Dislike Pill & Watchlist Button) */}
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                  {/* Unified Like / Dislike Segmented Pill */}
+                  <div className="inline-flex items-center border border-white/15 bg-white/[0.04] rounded-full min-h-[38px] p-0.5">
+                    {/* Like button on the left */}
+                    <button
+                      type="button"
+                      aria-label="Like"
+                      className={`min-h-[34px] px-3 rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
+                        userLiked
+                          ? 'bg-accent text-white shadow-sm'
+                          : 'text-white hover:bg-white/10'
+                      }`}
+                      onClick={handleLike}
+                    >
+                      <ThumbsUp className={`w-3.5 h-3.5 ${userLiked ? 'fill-current' : ''}`} />
+                      <span>{likeCount}</span>
+                    </button>
+
+                    {/* Hairline Divider */}
+                    <div className="w-px h-4 bg-white/15 shrink-0 mx-0.5" />
+
+                    {/* Dislike button on the right */}
+                    <button
+                      type="button"
+                      aria-label="Dislike"
+                      className={`min-h-[34px] px-2.5 rounded-full cursor-pointer flex items-center justify-center text-xs sm:text-sm transition-colors ${
+                        userDisliked
+                          ? 'bg-white/20 text-white'
+                          : 'text-white hover:bg-white/10'
+                      }`}
+                      onClick={handleDislike}
+                    >
+                      <ThumbsDown className={`w-3.5 h-3.5 ${userDisliked ? 'fill-current' : ''}`} />
+                    </button>
+                  </div>
+
+                  {/* Watchlist Button */}
+                  <button
+                    type="button"
+                    className={`border px-3 sm:px-3.5 min-h-[38px] rounded-full cursor-pointer flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      inWatchlist
+                        ? 'bg-accent border-accent text-white'
+                        : 'bg-transparent border-white/15 text-white hover:border-accent'
+                    }`}
+                    onClick={handleWatchlist}
+                  >
+                    {inWatchlist ? <Check className="w-3.5 h-3.5 text-white" /> : <Plus className="w-3.5 h-3.5" />}
+                    <span>Watchlist</span>
+                  </button>
+                </div>
               </div>
 
               {/* Description */}
