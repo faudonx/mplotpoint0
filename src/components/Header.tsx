@@ -1,310 +1,439 @@
 import { useState, useEffect, useRef } from 'react';
-import { Search, ChevronDown, List, LogOut, Film, Tv, Menu, X as CloseIcon, ExternalLink } from 'lucide-react';
+import { Search, ChevronDown, List, LogOut, Film, Tv, Menu, X as CloseIcon } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { tmdb } from '../lib/tmdb';
+import { tmdb, getTmdbImageUrl } from '../lib/tmdb';
 import { jikan } from '../lib/jikan';
+import { MediaPoster } from './MediaPoster';
+import { PWAInstallButton } from './PWAInstallButton';
 
-export function Header({ user, onOpenAuth, onOpenWatchlist, onShowRestricted, onOpenDetail, onGoHome }: any) {
+export function Header({
+  user,
+  onOpenAuth,
+  onOpenWatchlist,
+  onOpenDetail,
+  onGoHome,
+  onShowConfirm,
+  onNotify,
+}: any) {
   const [scrolled, setScrolled] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
   const [userData, setUserData] = useState<any>(null);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const searchRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const handleScroll = () => setScrolled(window.scrollY > 50);
-    window.addEventListener('scroll', handleScroll);
+    let ticking = false;
+    const handleScroll = () => {
+      if (!ticking) {
+        window.requestAnimationFrame(() => {
+          const nextScrolled = window.scrollY > 40;
+          setScrolled((prev) => (prev !== nextScrolled ? nextScrolled : prev));
+          ticking = false;
+        });
+        ticking = true;
+      }
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
   useEffect(() => {
-    if (user) {
-      const fetchUserData = async () => {
-        try {
-          const userDoc = await getDoc(doc(db, 'users', user.uid));
-          if (userDoc.exists()) {
-            setUserData(userDoc.data());
-          }
-        } catch (e) {
-          console.warn("Could not fetch user data", e);
-        }
-      };
-      fetchUserData();
-    } else {
+    if (!user) {
       setUserData(null);
+      return;
     }
+    let cancelled = false;
+    const fetchUserData = async () => {
+      try {
+        const userDoc = await getDoc(doc(db, 'users', user.uid));
+        if (!cancelled && userDoc.exists()) {
+          setUserData(userDoc.data());
+        }
+      } catch (e) {
+        console.warn('Could not fetch user data', e);
+      }
+    };
+    fetchUserData();
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   useEffect(() => {
-    const delayDebounceFn = setTimeout(async () => {
-      if (searchQuery.length >= 2) {
-        try {
-          const [tmdbData, jikanData] = await Promise.allSettled([
-            tmdb.searchMulti(searchQuery),
-            jikan.searchAnime(searchQuery)
-          ]);
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) {
+      setSearchResults([]);
+      setIsSearching(false);
+      setIsSearchDropdownOpen(false);
+      return;
+    }
 
-          let combinedResults: any[] = [];
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setIsSearching(true);
+      setIsSearchDropdownOpen(true);
+      try {
+        const [tmdbRes, jikanRes] = await Promise.allSettled([
+          tmdb.searchMulti(trimmed, controller.signal),
+          jikan.searchAnime(trimmed, controller.signal),
+        ]);
 
-          if (tmdbData.status === 'fulfilled' && tmdbData.value?.results) {
-            combinedResults = tmdbData.value.results.slice(0, 5).map((item: any) => ({
-              ...item,
-              source: 'tmdb'
-            }));
-          }
+        if (controller.signal.aborted) return;
 
-          if (jikanData.status === 'fulfilled' && jikanData.value) {
-            const jikanMapped = jikanData.value.slice(0, 3).map((item: any) => ({
-              id: item.mal_id,
-              title: item.title,
-              poster_path: item.images?.jpg?.image_url,
-              media_type: 'tv', // Anime is usually TV
-              first_air_date: item.aired?.from,
-              source: 'jikan'
-            }));
-            combinedResults = [...combinedResults, ...jikanMapped];
-          }
-
-          setSearchResults(combinedResults);
-        } catch (e) {
-          console.error(e);
+        let combined: any[] = [];
+        if (tmdbRes.status === 'fulfilled' && tmdbRes.value?.results) {
+          combined = tmdbRes.value.results
+            .filter((item: any) => item.media_type === 'movie' || item.media_type === 'tv')
+            .slice(0, 5)
+            .map((item: any) => ({ ...item, source: 'tmdb' }));
         }
-      } else {
-        setSearchResults([]);
-      }
-    }, 400);
 
-    return () => clearTimeout(delayDebounceFn);
+        if (jikanRes.status === 'fulfilled' && Array.isArray(jikanRes.value)) {
+          const existingTitles = new Set(
+            combined.map((c) => (c.title || c.name || '').toLowerCase())
+          );
+          const jikanMapped = jikanRes.value
+            .filter((item: any) => !existingTitles.has((item.title || '').toLowerCase()))
+            .slice(0, 3)
+            .map((item: any) => ({
+              id: item.mal_id,
+              mal_id: item.mal_id,
+              title: item.title_english || item.title,
+              poster_path: item.images?.jpg?.image_url || null,
+              media_type: 'tv',
+              first_air_date: item.aired?.from,
+              source: 'jikan',
+            }));
+          combined = [...combined, ...jikanMapped];
+        }
+
+        setSearchResults(combined);
+      } catch (e: any) {
+        if (e?.name !== 'AbortError') {
+          console.warn('Search request failed:', e);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [searchQuery]);
 
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
+    const handleClickOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (searchRef.current && !searchRef.current.contains(target)) {
         setSearchResults([]);
+        setIsSearchDropdownOpen(false);
         if (window.innerWidth < 768) setIsSearchExpanded(false);
       }
-      if (mobileMenuRef.current && !mobileMenuRef.current.contains(event.target as Node)) {
+      if (userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setShowDropdown(false);
+      }
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
         setIsMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('pointerdown', handleClickOutside);
+    return () => document.removeEventListener('pointerdown', handleClickOutside);
   }, []);
 
   const handleLogout = () => {
-    if (window.confirm('Are you sure you want to logout?')) {
-      signOut(auth);
+    onShowConfirm(
+      'Log Out',
+      'Are you sure you want to log out of your account?',
+      'warning',
+      async () => {
+        try {
+          await signOut(auth);
+          onNotify?.('Signed out successfully', 'info');
+        } catch {
+          onNotify?.('Failed to sign out. Please try again.', 'error');
+        }
+      }
+    );
+  };
+
+  const handleSelectSearchResult = async (item: any) => {
+    setSearchQuery('');
+    setSearchResults([]);
+    setIsSearchDropdownOpen(false);
+    setIsSearchExpanded(false);
+
+    const mediaType = item.media_type === 'movie' ? 'movie' : 'tv';
+    if (item.source === 'jikan') {
+      try {
+        const tmdbMatch = await tmdb.findBestMatch(item.title, 'tv');
+        if (tmdbMatch?.id) {
+          onOpenDetail(tmdbMatch.id, 'tv', { malId: item.mal_id });
+          return;
+        }
+      } catch {
+        // Fall through to MAL-only detail view
+      }
+      onOpenDetail(item.mal_id, 'tv', { malId: item.mal_id, jikanOnly: true });
+      return;
     }
+
+    onOpenDetail(item.id, mediaType);
   };
 
   const nickname = userData?.nickname || user?.email?.split('@')[0] || 'User';
   const initial = nickname.charAt(0).toUpperCase();
 
   return (
-    <header className={`fixed top-0 w-full z-[11000] transition-all duration-300 flex items-center justify-between px-4 md:px-16 py-3 md:py-4 gap-4 ${scrolled ? 'bg-[#050a10]/95 shadow-[0_4px_30px_rgba(0,0,0,0.4)]' : 'bg-[#050a10]/85 backdrop-blur-md border-b border-white/10'}`}>
-      <a 
-        href="/" 
-        className="text-xl md:text-2xl font-bold tracking-tighter bg-gradient-to-br from-white to-accent bg-clip-text text-transparent cursor-pointer hover:opacity-80 transition-opacity shrink-0"
-        onClick={(e) => {
-          e.preventDefault();
-          onGoHome();
-        }}
-      >
-        MPlotPoint
-      </a>
-      
-      {/* Desktop Navigation */}
-      <nav className="hidden md:flex gap-8 items-center text-base">
-        <a 
-          href="#movies" 
-          className="text-text-primary hover:text-accent font-medium transition-colors relative group py-1"
+    <header
+      className={`fixed top-0 left-0 right-0 w-full h-14 md:h-16 z-[11000] transition-colors duration-200 flex items-center justify-between px-4 md:px-12 lg:px-16 gap-3 md:gap-6 border-b ${
+        scrolled
+          ? 'bg-[#050a10] border-white/10 shadow-[0_4px_20px_rgba(0,0,0,0.45)]'
+          : 'bg-[#050a10]/95 border-white/[0.06]'
+      }`}
+    >
+      {/* Zone 1: Single-element Brand Wordmark */}
+      {!isSearchExpanded && (
+        <a
+          href="/"
+          className="font-display text-lg sm:text-xl md:text-2xl font-extrabold tracking-tight text-white hover:text-accent transition-colors whitespace-nowrap shrink-0"
           onClick={(e) => {
             e.preventDefault();
-            onGoHome('movies');
+            onGoHome();
           }}
         >
-          Movies
-          <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-accent transition-all duration-200 group-hover:w-full"></span>
+          MPlot<span className="text-accent">Point</span>
         </a>
-        <a 
-          href="#tv" 
-          className="text-text-primary hover:text-accent font-medium transition-colors relative group py-1"
-          onClick={(e) => {
-            e.preventDefault();
-            onGoHome('tv');
-          }}
-        >
-          TV Shows
-          <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-accent transition-all duration-200 group-hover:w-full"></span>
-        </a>
-        <a 
-          href="#anime" 
-          className="text-text-primary hover:text-accent font-medium transition-colors relative group py-1"
-          onClick={(e) => {
-            e.preventDefault();
-            onGoHome('anime');
-          }}
-        >
-          Anime
-          <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-accent transition-all duration-200 group-hover:w-full"></span>
-        </a>
-        <a 
-          href="#kdrama" 
-          className="text-text-primary hover:text-accent font-medium transition-colors relative group py-1"
-          onClick={(e) => {
-            e.preventDefault();
-            onGoHome('kdrama');
-          }}
-        >
-          K-Drama
-          <span className="absolute bottom-0 left-0 w-0 h-0.5 bg-accent transition-all duration-200 group-hover:w-full"></span>
-        </a>
+      )}
+
+      {/* Zone 2: Clean single-line Navigation Links */}
+      <nav className="hidden md:flex gap-7 items-center text-sm font-medium">
+        {[
+          { id: 'movies', label: 'Movies' },
+          { id: 'tv', label: 'TV Shows' },
+          { id: 'anime', label: 'Anime' },
+          { id: 'kdrama', label: 'K-Drama' },
+        ].map((nav) => (
+          <a
+            key={nav.id}
+            href={`#${nav.id}`}
+            className="text-text-secondary hover:text-white transition-colors relative group py-1 whitespace-nowrap shrink-0"
+            onClick={(e) => {
+              e.preventDefault();
+              onGoHome(nav.id);
+            }}
+          >
+            {nav.label}
+            <span className="absolute bottom-0 left-0 w-full h-0.5 bg-accent scale-x-0 origin-left transition-transform duration-200 group-hover:scale-x-100" />
+          </a>
+        ))}
       </nav>
 
-      <div className="flex items-center gap-2 md:gap-6 flex-1 justify-end">
+      {/* Zone 3: Search + Account Action */}
+      <div className="flex items-center gap-2 md:gap-4 flex-1 justify-end min-w-0">
         {/* Search Bar */}
-        <div className={`relative transition-all duration-300 ${isSearchExpanded ? 'flex-1 max-w-full' : 'w-10 md:w-64 lg:w-80'}`} ref={searchRef}>
-          <div 
-            className={`search-bar-focus-within bg-[#1e2d46]/60 border border-white/10 rounded-full flex items-center gap-2.5 transition-all duration-300 shadow-[0_4px_15px_rgba(0,0,0,0.2)] ${isSearchExpanded ? 'px-4 py-2' : 'p-2 md:px-4 md:py-2.5'}`}
+        <div
+          className={`relative ${
+            isSearchExpanded ? 'flex-1 w-full' : 'w-11 md:w-64 lg:w-72'
+          }`}
+          ref={searchRef}
+        >
+          <div
+            className={`search-bar-focus-within bg-surface border border-white/10 rounded-full flex items-center gap-2 transition-colors duration-200 min-h-[40px] md:min-h-[38px] ${
+              isSearchExpanded
+                ? 'px-3.5 py-1.5 w-full'
+                : 'justify-center md:justify-start w-11 h-10 md:w-full md:px-4 md:py-1.5'
+            }`}
             onClick={() => {
               if (window.innerWidth < 768) setIsSearchExpanded(true);
             }}
           >
-            <Search className="text-text-secondary w-5 h-5 md:w-4 md:h-4 cursor-pointer shrink-0" />
-            <input 
-              type="text" 
-              placeholder="Search movies & TV..." 
-              className={`bg-transparent border-none text-white outline-none w-full text-sm placeholder:text-text-secondary/70 transition-all duration-300 ${isSearchExpanded ? 'block' : 'hidden md:block'}`}
+            <Search className="text-text-secondary w-4 h-4 cursor-pointer shrink-0" />
+            <input
+              type="text"
+              placeholder="Search movies, shows, anime..."
+              aria-label="Search movies, shows, and anime"
+              className={`bg-transparent border-none text-white outline-none w-full text-base md:text-sm placeholder:text-text-secondary/60 ${
+                isSearchExpanded ? 'block' : 'hidden md:block'
+              }`}
               value={searchQuery}
+              onFocus={() => {
+                if (searchQuery.trim().length >= 2) setIsSearchDropdownOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setIsSearchDropdownOpen(false);
+                  setSearchResults([]);
+                  setIsSearchExpanded(false);
+                }
+              }}
               onChange={(e) => setSearchQuery(e.target.value)}
               autoFocus={isSearchExpanded}
             />
             {isSearchExpanded && (
-              <CloseIcon 
-                className="text-text-secondary w-4 h-4 cursor-pointer md:hidden" 
+              <button
+                type="button"
+                aria-label="Close search"
+                className="text-text-secondary hover:text-white md:hidden min-w-[36px] min-h-[36px] flex items-center justify-center cursor-pointer"
                 onClick={(e) => {
                   e.stopPropagation();
                   setIsSearchExpanded(false);
+                  setIsSearchDropdownOpen(false);
                   setSearchQuery('');
+                  setSearchResults([]);
                 }}
-              />
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
             )}
           </div>
-          
-          {searchResults.length > 0 && (
+
+          {isSearchDropdownOpen && searchQuery.trim().length >= 2 && (
             <>
-              {/* Backdrop to prevent click-through to video player */}
-              <div 
-                className="fixed inset-0 z-[2400] bg-transparent cursor-default" 
+              <div
+                className="fixed inset-0 z-[10990] bg-transparent"
                 onClick={() => {
+                  setIsSearchDropdownOpen(false);
                   setSearchResults([]);
                   setIsSearchExpanded(false);
                 }}
               />
-              <div className="absolute top-full right-0 w-full md:w-[380px] max-h-[400px] md:max-h-[450px] overflow-y-auto bg-modal-bg backdrop-blur-xl border border-white/10 rounded-2xl mt-2 md:mt-3 z-[2500] shadow-[0_20px_50px_rgba(0,0,0,0.5)] animate-slideDown pointer-events-auto">
-                {searchResults.map((item) => {
-                const isJikan = item.source === 'jikan';
-                if (!isJikan && !item.poster_path && !item.profile_path) return null;
-                
-                const title = item.title || item.name;
-                const date = item.release_date || item.first_air_date;
-                const year = date ? date.slice(0,4) : '';
-                const mediaType = item.media_type === 'movie' ? 'movie' : (item.media_type === 'tv' ? 'tv' : 'tv');
-                
-                const poster = isJikan 
-                  ? item.poster_path 
-                  : (item.poster_path ? `https://image.tmdb.org/t/p/w92${item.poster_path}` : 'https://via.placeholder.com/92x138?text=No+Image');
-                
-                return (
-                  <button 
-                    key={`${item.source}-${item.id}`} 
-                    className="w-full flex items-center gap-3 md:gap-4 p-2.5 md:p-3.5 cursor-pointer border-b border-white/5 transition-colors hover:bg-accent/10 hover:border-l-4 hover:border-l-accent hover:pl-[calc(0.625rem-4px)] md:hover:pl-2.5 text-left bg-transparent border-none appearance-none"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setSearchResults([]);
-                      setIsSearchExpanded(false);
-                      if (!user) onShowRestricted();
-                      else onOpenDetail(item.id, mediaType);
-                    }}
-                  >
-                    <img src={poster} alt={title} className="w-10 h-[60px] md:w-12 md:h-[75px] object-cover rounded-lg shadow-[0_4px_12px_rgba(0,0,0,0.3)]" />
-                    <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-sm mb-0.5 md:mb-1 truncate text-text-primary flex items-center gap-2">
-                        {title}
-                        {isJikan && <span className="text-[10px] bg-accent/20 text-accent px-1.5 py-0.5 rounded font-bold uppercase tracking-tighter">MAL</span>}
-                      </div>
-                      <div className="text-xs text-text-secondary flex items-center gap-1.5">
-                        {mediaType === 'movie' ? <Film className="w-3 h-3" /> : <Tv className="w-3 h-3" />}
-                        {mediaType === 'movie' ? 'Movie' : 'TV'} {year ? `• ${year}` : ''}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
-      </div>
+              <div className="fixed left-4 right-4 top-[60px] md:absolute md:left-auto md:right-0 md:top-full md:w-[380px] max-h-[65vh] md:max-h-[420px] overflow-y-auto bg-modal-bg border border-white/10 rounded-xl md:mt-2 z-[11010] shadow-[0_16px_40px_rgba(0,0,0,0.65)] animate-slideDown">
+                {isSearching && searchResults.length === 0 ? (
+                  <div className="p-4 text-sm text-text-secondary text-center">Searching...</div>
+                ) : !isSearching && searchResults.length === 0 ? (
+                  <div className="p-5 text-sm text-text-secondary text-center">
+                    No titles found for &ldquo;{searchQuery.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  searchResults.map((item) => {
+                    const isJikan = item.source === 'jikan';
+                    const title = item.title || item.name;
+                    const date = item.release_date || item.first_air_date;
+                    const year = date ? date.slice(0, 4) : '';
+                    const mediaType = item.media_type === 'movie' ? 'movie' : 'tv';
+                    const poster = isJikan
+                      ? item.poster_path
+                      : getTmdbImageUrl(item.poster_path, 'w92');
 
-      {/* User Menu */}
-        <div className={`shrink-0 ${isSearchExpanded ? 'hidden' : 'block'}`}>
+                    return (
+                      <button
+                        key={`${item.source}-${item.id}`}
+                        type="button"
+                        className="w-full flex items-center gap-3 p-3 min-h-[64px] cursor-pointer border-b border-white/[0.06] last:border-b-0 transition-colors hover:bg-white/[0.06] text-left bg-transparent"
+                        onClick={() => handleSelectSearchResult(item)}
+                      >
+                        <div className="w-10 h-[60px] rounded-md overflow-hidden shrink-0 bg-surface">
+                          <MediaPoster src={poster} alt={title} mediaType={mediaType} />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="font-semibold text-sm mb-1 truncate text-text-primary">
+                            {title}
+                          </div>
+                          <div className="text-xs text-text-secondary flex items-center gap-1.5 tabular-nums">
+                            {mediaType === 'movie' ? (
+                              <Film className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Tv className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{mediaType === 'movie' ? 'Movie' : 'TV Series'}</span>
+                            {year && <span>· {year}</span>}
+                            {isJikan && <span className="text-accent font-medium">· Anime</span>}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        {!isSearchExpanded && <PWAInstallButton variant="header" />}
+
+        {/* User Menu */}
+        <div className={`shrink-0 ${isSearchExpanded ? 'hidden' : 'block'}`} ref={userMenuRef}>
           {user ? (
             <div className="relative">
-              <div 
-                className={`flex items-center gap-2 md:gap-3 bg-glass-bg px-3 md:px-4 py-1.5 rounded-full cursor-pointer border-2 transition-all duration-300 ${showDropdown ? 'border-accent bg-[#1e2d46]/60' : 'border-transparent hover:border-accent hover:bg-[#1e2d46]/60'}`}
+              <button
+                type="button"
+                className={`flex items-center gap-2 bg-surface px-2.5 md:px-3 min-h-[40px] rounded-full cursor-pointer border transition-colors duration-200 whitespace-nowrap ${
+                  showDropdown ? 'border-accent' : 'border-white/10 hover:border-white/25'
+                }`}
                 onClick={() => setShowDropdown(!showDropdown)}
               >
                 {userData?.photoURL ? (
-                  <img src={userData.photoURL} alt="Avatar" className="w-7 h-7 md:w-8 md:h-8 rounded-full border-2 border-accent object-cover" />
+                  <img
+                    src={userData.photoURL}
+                    alt="Avatar"
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full object-cover"
+                  />
                 ) : (
-                  <div className="w-7 h-7 md:w-8 md:h-8 rounded-full bg-gradient-to-br from-accent to-[#ff6b35] flex items-center justify-center font-bold text-xs md:text-sm text-white border-2 border-accent">
+                  <div className="w-7 h-7 rounded-full bg-accent flex items-center justify-center font-bold text-xs text-white">
                     {initial}
                   </div>
                 )}
-                <span className="text-sm font-medium hidden md:block">{nickname}</span>
-                <ChevronDown className={`w-4 h-4 text-text-secondary transition-transform duration-300 ${showDropdown ? 'rotate-180' : ''}`} />
-              </div>
-              
+                <span className="text-sm font-medium hidden lg:block max-w-[120px] truncate">
+                  {nickname}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-text-secondary transition-transform duration-200 ${
+                    showDropdown ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
               {showDropdown && (
-                <div className="absolute top-[calc(100%+0.8rem)] right-0 w-[240px] md:w-[280px] max-w-[90vw] bg-modal-bg backdrop-blur-xl border border-white/10 rounded-2xl p-2 z-[150] shadow-[0_20px_50px_rgba(0,0,0,0.5)] animate-slideDown origin-top-right">
-                  <div className="p-3 md:p-4 border-b border-white/10 mb-2">
-                    <div className="font-semibold text-sm md:text-base mb-1 truncate">{nickname}</div>
-                    <div className="text-xs md:text-sm text-text-secondary truncate">{user.email}</div>
+                <div className="absolute top-[calc(100%+0.5rem)] right-0 w-[240px] bg-modal-bg border border-white/10 rounded-xl p-1.5 z-[11010] shadow-[0_16px_40px_rgba(0,0,0,0.6)] animate-slideDown">
+                  <div className="px-3 py-2.5 border-b border-white/[0.08] mb-1">
+                    <div className="font-semibold text-sm truncate text-white">{nickname}</div>
+                    <div className="text-xs text-text-secondary truncate">{user.email}</div>
                   </div>
-                  
-                  <button 
-                    className="w-full flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-all duration-200 text-text-primary hover:bg-accent/10 hover:border-l-4 hover:border-l-accent hover:pl-[calc(0.75rem-4px)] bg-transparent border-none"
+
+                  <button
+                    type="button"
+                    className="w-full flex items-center gap-2.5 px-3 min-h-[44px] rounded-lg cursor-pointer transition-colors text-sm text-text-primary hover:bg-white/[0.06] text-left"
                     onClick={() => {
                       setShowDropdown(false);
                       onOpenWatchlist();
                     }}
                   >
-                    <List className="w-4 h-4 md:w-5 md:h-5 text-accent" />
-                    <span className="text-sm md:text-base">My Watchlist</span>
+                    <List className="w-4 h-4 text-accent shrink-0" />
+                    <span>My Watchlist</span>
                   </button>
-                  
-                  <button 
-                    className="w-full flex items-center gap-3 p-3 rounded-xl cursor-pointer transition-all duration-200 text-[#ff6b6b] hover:bg-[#ff6b6b]/10 hover:border-l-4 hover:border-l-[#ff6b6b] hover:pl-[calc(0.75rem-4px)] border-t border-white/10 mt-2 bg-transparent border-none"
+
+                  <button
+                    type="button"
+                    className="w-full flex items-center gap-2.5 px-3 min-h-[44px] rounded-lg cursor-pointer transition-colors text-sm text-red-400 hover:bg-red-500/10 text-left mt-0.5"
                     onClick={() => {
                       setShowDropdown(false);
                       handleLogout();
                     }}
                   >
-                    <LogOut className="w-4 h-4 md:w-5 md:h-5 text-[#ff6b6b]" />
-                    <span className="text-sm md:text-base">Logout</span>
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>Logout</span>
                   </button>
                 </div>
               )}
             </div>
           ) : (
-            <button 
-              className="bg-white/10 backdrop-blur-md border border-white/10 text-white px-4 md:px-6 py-1.5 md:py-2 rounded-full font-semibold text-xs md:text-sm cursor-pointer transition-all duration-300 hover:bg-white/20 hover:-translate-y-0.5 hover:border-accent"
+            <button
+              type="button"
+              className="bg-accent text-white px-4 md:px-5 min-h-[40px] rounded-full font-semibold text-xs md:text-sm cursor-pointer transition-opacity duration-200 hover:opacity-90 whitespace-nowrap shrink-0"
               onClick={onOpenAuth}
             >
               Login
@@ -313,8 +442,12 @@ export function Header({ user, onOpenAuth, onOpenWatchlist, onShowRestricted, on
         </div>
 
         {/* Mobile Menu Toggle */}
-        <button 
-          className={`md:hidden p-2 rounded-full bg-glass-bg border border-white/10 text-white transition-all duration-300 ${isSearchExpanded ? 'hidden' : 'block'}`}
+        <button
+          type="button"
+          aria-label={isMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          className={`md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-surface border border-white/10 text-white cursor-pointer ${
+            isSearchExpanded ? 'hidden' : 'flex'
+          }`}
           onClick={() => setIsMenuOpen(!isMenuOpen)}
         >
           {isMenuOpen ? <CloseIcon className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -323,59 +456,34 @@ export function Header({ user, onOpenAuth, onOpenWatchlist, onShowRestricted, on
 
       {/* Mobile Menu Dropdown */}
       {isMenuOpen && (
-        <div 
+        <div
           ref={mobileMenuRef}
-          className="absolute top-[calc(100%+0.5rem)] left-4 right-4 bg-modal-bg backdrop-blur-xl border border-white/10 rounded-2xl p-4 z-[150] shadow-[0_20px_50px_rgba(0,0,0,0.5)] animate-slideDown md:hidden"
+          className="fixed top-[60px] left-4 right-4 bg-modal-bg border border-white/10 rounded-xl p-2 z-[11010] shadow-[0_16px_40px_rgba(0,0,0,0.65)] animate-slideDown md:hidden"
         >
-          <div className="flex flex-col gap-4">
-            <a 
-              href="#movies" 
-              className="flex items-center justify-between p-3 rounded-xl hover:bg-white/5 transition-colors"
-              onClick={(e) => {
-                e.preventDefault();
-                setIsMenuOpen(false);
-                onGoHome('movies');
-              }}
-            >
-              <span className="font-medium">Movies</span>
-              <ChevronDown className="-rotate-90 w-4 h-4 text-text-secondary" />
-            </a>
-            <a 
-              href="#tv" 
-              className="flex items-center justify-between p-3 rounded-xl hover:bg-white/5 transition-colors"
-              onClick={(e) => {
-                e.preventDefault();
-                setIsMenuOpen(false);
-                onGoHome('tv');
-              }}
-            >
-              <span className="font-medium">TV Shows</span>
-              <ChevronDown className="-rotate-90 w-4 h-4 text-text-secondary" />
-            </a>
-            <a 
-              href="#anime" 
-              className="flex items-center justify-between p-3 rounded-xl hover:bg-white/5 transition-colors"
-              onClick={(e) => {
-                e.preventDefault();
-                setIsMenuOpen(false);
-                onGoHome('anime');
-              }}
-            >
-              <span className="font-medium">Anime</span>
-              <ChevronDown className="-rotate-90 w-4 h-4 text-text-secondary" />
-            </a>
-            <a 
-              href="#kdrama" 
-              className="flex items-center justify-between p-3 rounded-xl hover:bg-white/5 transition-colors"
-              onClick={(e) => {
-                e.preventDefault();
-                setIsMenuOpen(false);
-                onGoHome('kdrama');
-              }}
-            >
-              <span className="font-medium">K-Drama</span>
-              <ChevronDown className="-rotate-90 w-4 h-4 text-text-secondary" />
-            </a>
+          <div className="flex flex-col gap-1">
+            {[
+              { id: 'movies', label: 'Movies' },
+              { id: 'tv', label: 'TV Shows' },
+              { id: 'anime', label: 'Anime' },
+              { id: 'kdrama', label: 'K-Drama' },
+            ].map((nav) => (
+              <a
+                key={nav.id}
+                href={`#${nav.id}`}
+                className="flex items-center justify-between px-3 min-h-[44px] rounded-lg text-sm font-medium hover:bg-white/[0.06] transition-colors"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setIsMenuOpen(false);
+                  onGoHome(nav.id);
+                }}
+              >
+                <span>{nav.label}</span>
+                <ChevronDown className="-rotate-90 w-4 h-4 text-text-secondary" />
+              </a>
+            ))}
+            <div className="border-t border-white/[0.08] mt-1 pt-1 empty:hidden">
+              <PWAInstallButton variant="menu" onActionDone={() => setIsMenuOpen(false)} />
+            </div>
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from './lib/firebase';
 import { tmdb } from './lib/tmdb';
@@ -6,37 +6,60 @@ import { tmdb } from './lib/tmdb';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
 import { MediaRow } from './components/MediaRow';
-import { AuthModal } from './components/AuthModal';
-import { DetailModal } from './components/DetailModal';
-import { PlayerModal } from './components/PlayerModal';
-import { ConfirmModal } from './components/ConfirmModal';
-import { RestrictedModal } from './components/RestrictedModal';
-import { WatchlistModal } from './components/WatchlistModal';
+import { ContinueWatchingRow } from './components/ContinueWatchingRow';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { ToastBanner, type ToastItem } from './components/ToastBanner';
+import {
+  buildShareUrl,
+  parseShareParams,
+  type WatchHistoryItem,
+} from './lib/watchHistory';
 
 import { Film, Tv, PlaySquare, Heart } from 'lucide-react';
 
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const DetailModal = lazy(() => import('./components/DetailModal').then((m) => ({ default: m.DetailModal })));
+const PlayerModal = lazy(() => import('./components/PlayerModal').then((m) => ({ default: m.PlayerModal })));
+const ConfirmModal = lazy(() => import('./components/ConfirmModal').then((m) => ({ default: m.ConfirmModal })));
+const RestrictedModal = lazy(() => import('./components/RestrictedModal').then((m) => ({ default: m.RestrictedModal })));
+const WatchlistModal = lazy(() => import('./components/WatchlistModal').then((m) => ({ default: m.WatchlistModal })));
+
 export default function App() {
   const [user, setUser] = useState<any>(null);
-  
+
+  const [initialShare] = useState(() =>
+    typeof window !== 'undefined' ? parseShareParams(window.location.search) : null
+  );
+
   // Modals state
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [isDetailOpen, setIsDetailOpen] = useState(Boolean(initialShare));
   const [isPlayerOpen, setIsPlayerOpen] = useState(false);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [isRestrictedOpen, setIsRestrictedOpen] = useState(false);
+  const [restrictedMessage, setRestrictedMessage] = useState<string | undefined>(undefined);
   const [isWatchlistOpen, setIsWatchlistOpen] = useState(false);
 
   // Active item state
-  const [activeMovieId, setActiveMovieId] = useState<number | null>(null);
-  const [activeMediaType, setActiveMediaType] = useState<'movie' | 'tv'>('movie');
+  const [activeMovieId, setActiveMovieId] = useState<number | null>(initialShare?.id ?? null);
+  const [activeMediaType, setActiveMediaType] = useState<'movie' | 'tv'>(
+    initialShare?.type ?? 'movie'
+  );
+  const [detailOptions, setDetailOptions] = useState<{ malId?: number; jikanOnly?: boolean } | undefined>(undefined);
   const [activeItem, setActiveItem] = useState<any>(null);
+  const [activeSeason, setActiveSeason] = useState(initialShare?.season ?? 1);
+  const [activeEpisode, setActiveEpisode] = useState(initialShare?.episode ?? 1);
+
+  // Toast feedback state
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Confirm modal state
   const [confirmProps, setConfirmProps] = useState({
     title: '',
     message: '',
     type: 'warning',
-    onConfirm: () => {}
+    onConfirm: () => {},
   });
 
   useEffect(() => {
@@ -46,14 +69,70 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  const handleOpenDetail = (id: number, mediaType: 'movie' | 'tv') => {
+  const hasOpenModal =
+    isAuthOpen ||
+    isDetailOpen ||
+    isPlayerOpen ||
+    isConfirmOpen ||
+    isRestrictedOpen ||
+    isWatchlistOpen;
+
+  useEffect(() => {
+    if (!hasOpenModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [hasOpenModal]);
+
+  const handleNotify = useCallback(
+    (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToasts((prev) => [...prev.slice(-2), { id, message, type }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3200);
+    },
+    []
+  );
+
+  const handleDismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const handleOpenDetail = (
+    id: number,
+    mediaType: 'movie' | 'tv',
+    options?: { malId?: number; jikanOnly?: boolean }
+  ) => {
+    if (id !== activeMovieId) {
+      setActiveSeason(1);
+      setActiveEpisode(1);
+    }
     setActiveMovieId(id);
     setActiveMediaType(mediaType);
+    setDetailOptions(options);
     setIsDetailOpen(true);
-    // If player is open, we might want to keep it or close it. 
-    // Usually, opening a new detail should at least hide the player or close it.
-    setIsPlayerOpen(false); 
+    setIsPlayerOpen(false);
   };
+
+  useEffect(() => {
+    if (isPlayerOpen && activeItem?.id) {
+      const url = buildShareUrl(
+        activeMediaType,
+        activeItem.id,
+        activeMediaType === 'tv' ? activeSeason : undefined,
+        activeMediaType === 'tv' ? activeEpisode : undefined
+      );
+      window.history.replaceState(null, '', url);
+    } else if (isDetailOpen && activeMovieId) {
+      const url = buildShareUrl(activeMediaType, activeMovieId);
+      window.history.replaceState(null, '', url);
+    } else if (window.location.search) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [isPlayerOpen, isDetailOpen, activeItem?.id, activeMovieId, activeMediaType, activeSeason, activeEpisode]);
 
   const handleGoHome = (targetId?: string) => {
     setIsDetailOpen(false);
@@ -62,32 +141,73 @@ export default function App() {
     setIsAuthOpen(false);
     setIsRestrictedOpen(false);
     setIsConfirmOpen(false);
-    
+
     if (typeof targetId === 'string' && targetId) {
       setTimeout(() => {
         const element = document.getElementById(targetId);
         if (element) {
           element.scrollIntoView({ behavior: 'smooth' });
         }
-      }, 100);
+      }, 80);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
-  const handleWatchNow = (item: any, mediaType: 'movie' | 'tv') => {
+  const handleWatchNow = (
+    item: any,
+    mediaType: 'movie' | 'tv',
+    season?: number,
+    episode?: number
+  ) => {
+    if (typeof season === 'number') {
+      setActiveSeason(season);
+    } else if (item?.id !== activeMovieId) {
+      setActiveSeason(1);
+    }
+    if (typeof episode === 'number') {
+      setActiveEpisode(episode);
+    } else if (item?.id !== activeMovieId) {
+      setActiveEpisode(1);
+    }
     setActiveItem(item);
     setActiveMediaType(mediaType);
     setIsPlayerOpen(true);
   };
 
-  const handleShowRestricted = () => {
-    setIsPlayerOpen(false);
+  const handleResumeWatch = async (historyItem: WatchHistoryItem) => {
+    let resolvedItem: any = {
+      id: historyItem.id,
+      title: historyItem.title,
+      name: historyItem.title,
+      poster_path: historyItem.poster_path,
+      release_date: historyItem.release_date,
+    };
+
+    try {
+      const details = await tmdb.getDetails(historyItem.id, historyItem.mediaType);
+      if (details?.id) {
+        resolvedItem = details;
+      }
+    } catch {
+      // Fallback to stored metadata so resume works offline or on transient errors
+    }
+
+    setIsDetailOpen(false);
+    handleWatchNow(
+      resolvedItem,
+      historyItem.mediaType,
+      historyItem.season || 1,
+      historyItem.episode || 1
+    );
+  };
+
+  const handleShowRestricted = (message?: string) => {
+    setRestrictedMessage(typeof message === 'string' ? message : undefined);
     setIsRestrictedOpen(true);
   };
 
   const handleOpenAuth = () => {
-    setIsPlayerOpen(false);
     setIsAuthOpen(true);
   };
 
@@ -96,34 +216,47 @@ export default function App() {
     setIsWatchlistOpen(true);
   };
 
-  const handleShowConfirm = (title: string, message: string, type: string, onConfirm: () => void) => {
+  const handleShowConfirm = (
+    title: string,
+    message: string,
+    type: string,
+    onConfirm: () => void
+  ) => {
     setConfirmProps({ title, message, type, onConfirm });
     setIsConfirmOpen(true);
   };
 
   return (
-    <div className="min-h-screen bg-bg-base text-text-primary font-sans">
-      <Header 
-        user={user} 
+    <div className="min-h-screen flex flex-col bg-bg-base text-text-primary font-sans">
+      <Header
+        user={user}
         onOpenAuth={handleOpenAuth}
         onOpenWatchlist={handleOpenWatchlist}
         onShowRestricted={handleShowRestricted}
         onOpenDetail={handleOpenDetail}
         onGoHome={handleGoHome}
+        onShowConfirm={handleShowConfirm}
+        onNotify={handleNotify}
       />
 
-      <main>
-        <Hero 
+      <main className="flex-1">
+        <Hero
           user={user}
           onOpenDetail={handleOpenDetail}
           onShowRestricted={handleShowRestricted}
         />
 
-        <div id="movies">
-          <MediaRow 
-            title="Popular Movies" 
-            icon={Film} 
-            fetchFn={tmdb.getPopularMovies} 
+        <ContinueWatchingRow
+          user={user}
+          onResume={handleResumeWatch}
+          onNotify={handleNotify}
+        />
+
+        <div id="movies" className="scroll-mt-20">
+          <MediaRow
+            title="Popular Movies"
+            icon={Film}
+            fetchFn={tmdb.getPopularMovies}
             mediaType="movie"
             user={user}
             onOpenDetail={handleOpenDetail}
@@ -131,11 +264,11 @@ export default function App() {
           />
         </div>
 
-        <div id="tv">
-          <MediaRow 
-            title="Popular TV Shows" 
-            icon={Tv} 
-            fetchFn={tmdb.getPopularTV} 
+        <div id="tv" className="scroll-mt-20">
+          <MediaRow
+            title="Popular TV Shows"
+            icon={Tv}
+            fetchFn={tmdb.getPopularTV}
             mediaType="tv"
             user={user}
             onOpenDetail={handleOpenDetail}
@@ -143,11 +276,11 @@ export default function App() {
           />
         </div>
 
-        <div id="anime">
-          <MediaRow 
-            icon={PlaySquare} 
-            title="Popular Anime" 
-            fetchFn={tmdb.getAnime} 
+        <div id="anime" className="scroll-mt-20">
+          <MediaRow
+            icon={PlaySquare}
+            title="Popular Anime"
+            fetchFn={tmdb.getAnime}
             mediaType="tv"
             user={user}
             onOpenDetail={handleOpenDetail}
@@ -155,11 +288,11 @@ export default function App() {
           />
         </div>
 
-        <div id="kdrama">
-          <MediaRow 
-            title="Popular K-Drama" 
-            icon={Heart} 
-            fetchFn={tmdb.getKDrama} 
+        <div id="kdrama" className="scroll-mt-20">
+          <MediaRow
+            title="Popular K-Drama"
+            icon={Heart}
+            fetchFn={tmdb.getKDrama}
             mediaType="tv"
             user={user}
             onOpenDetail={handleOpenDetail}
@@ -168,58 +301,118 @@ export default function App() {
         </div>
       </main>
 
-      <AuthModal 
-        isOpen={isAuthOpen} 
-        onClose={() => setIsAuthOpen(false)} 
-      />
+      <footer className="border-t border-white/[0.08] px-6 md:px-12 lg:px-16 py-8 mt-8 bg-bg-base">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-text-secondary">
+          <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-3 text-center sm:text-left">
+            <span className="font-display font-bold text-sm text-white">
+              MPlot<span className="text-accent">Point</span>
+            </span>
+            <span className="hidden sm:inline" aria-hidden="true">·</span>
+            <span>&copy; {new Date().getFullYear()} Faustine. All rights reserved.</span>
+          </div>
+          <div className="flex items-center gap-5 flex-wrap justify-center">
+            {[
+              { id: 'movies', label: 'Movies' },
+              { id: 'tv', label: 'TV Shows' },
+              { id: 'anime', label: 'Anime' },
+              { id: 'kdrama', label: 'K-Drama' },
+            ].map((link) => (
+              <a
+                key={link.id}
+                href={`#${link.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleGoHome(link.id);
+                }}
+                className="hover:text-white transition-colors"
+              >
+                {link.label}
+              </a>
+            ))}
+            <PWAInstallButton variant="footer" />
+          </div>
+        </div>
+      </footer>
 
-      <DetailModal 
-        isOpen={isDetailOpen} 
-        onClose={() => setIsDetailOpen(false)}
-        movieId={activeMovieId}
-        mediaType={activeMediaType}
-        onWatchNow={handleWatchNow}
-        onShowConfirm={handleShowConfirm}
-      />
+      <Suspense fallback={null}>
+        {isAuthOpen && (
+          <AuthModal
+            isOpen={isAuthOpen}
+            onClose={() => setIsAuthOpen(false)}
+            onNotify={handleNotify}
+          />
+        )}
 
-      <PlayerModal 
-        isOpen={isPlayerOpen}
-        onClose={() => setIsPlayerOpen(false)}
-        item={activeItem}
-        mediaType={activeMediaType}
-        onOpenDetail={handleOpenDetail}
-        onShowRestricted={handleShowRestricted}
-        onOpenAuth={handleOpenAuth}
-        onOpenWatchlist={handleOpenWatchlist}
-      />
+        {isDetailOpen && (
+          <DetailModal
+            isOpen={isDetailOpen}
+            user={user}
+            onClose={() => setIsDetailOpen(false)}
+            movieId={activeMovieId}
+            mediaType={activeMediaType}
+            detailOptions={detailOptions}
+            onWatchNow={handleWatchNow}
+            onShowConfirm={handleShowConfirm}
+            onShowRestricted={handleShowRestricted}
+            onNotify={handleNotify}
+          />
+        )}
 
-      <ConfirmModal 
-        isOpen={isConfirmOpen}
-        title={confirmProps.title}
-        message={confirmProps.message}
-        type={confirmProps.type}
-        onConfirm={() => {
-          confirmProps.onConfirm();
-          setIsConfirmOpen(false);
-        }}
-        onCancel={() => setIsConfirmOpen(false)}
-      />
+        {isPlayerOpen && (
+          <PlayerModal
+            isOpen={isPlayerOpen}
+            user={user}
+            onClose={() => setIsPlayerOpen(false)}
+            item={activeItem}
+            mediaType={activeMediaType}
+            initialSeason={activeSeason}
+            initialEpisode={activeEpisode}
+            onOpenDetail={handleOpenDetail}
+            onShowRestricted={handleShowRestricted}
+            onShowConfirm={handleShowConfirm}
+            onNotify={handleNotify}
+          />
+        )}
 
-      <RestrictedModal 
-        isOpen={isRestrictedOpen}
-        onClose={() => setIsRestrictedOpen(false)}
-        onLogin={() => {
-          setIsRestrictedOpen(false);
-          handleOpenAuth();
-        }}
-      />
+        {isConfirmOpen && (
+          <ConfirmModal
+            isOpen={isConfirmOpen}
+            title={confirmProps.title}
+            message={confirmProps.message}
+            type={confirmProps.type}
+            onConfirm={() => {
+              confirmProps.onConfirm();
+              setIsConfirmOpen(false);
+            }}
+            onCancel={() => setIsConfirmOpen(false)}
+          />
+        )}
 
-      <WatchlistModal 
-        isOpen={isWatchlistOpen}
-        onClose={() => setIsWatchlistOpen(false)}
-        onOpenDetail={handleOpenDetail}
-        onShowConfirm={handleShowConfirm}
-      />
+        {isRestrictedOpen && (
+          <RestrictedModal
+            isOpen={isRestrictedOpen}
+            message={restrictedMessage}
+            onClose={() => setIsRestrictedOpen(false)}
+            onLogin={() => {
+              setIsRestrictedOpen(false);
+              handleOpenAuth();
+            }}
+          />
+        )}
+
+        {isWatchlistOpen && (
+          <WatchlistModal
+            isOpen={isWatchlistOpen}
+            onClose={() => setIsWatchlistOpen(false)}
+            onOpenDetail={handleOpenDetail}
+            onShowConfirm={handleShowConfirm}
+            onNotify={handleNotify}
+          />
+        )}
+      </Suspense>
+
+      <OfflineIndicator />
+      <ToastBanner toasts={toasts} onDismiss={handleDismissToast} />
     </div>
   );
 }

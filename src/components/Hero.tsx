@@ -1,120 +1,341 @@
-import { useState, useEffect } from 'react';
-import { Play, Plus, PlayCircle } from 'lucide-react';
-import { tmdb } from '../lib/tmdb';
+import { useState, useEffect, useRef, useCallback, type TouchEvent } from 'react';
+import { Play, Plus, PlayCircle, ChevronLeft, ChevronRight, Star, Clock } from 'lucide-react';
+import { tmdb, getTmdbImageUrl, TMDB_MOVIE_GENRES, getReleaseStatus } from '../lib/tmdb';
+import { MediaPoster } from './MediaPoster';
+
+const AUTO_ADVANCE_MS = 5500;
 
 export function Hero({ onOpenDetail, user, onShowRestricted }: any) {
   const [movies, setMovies] = useState<any[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(1);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [slideDirection, setSlideDirection] = useState<'next' | 'prev'>('next');
+  const [isPaused, setIsPaused] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const touchStartX = useRef<number | null>(null);
+  const touchStartY = useRef<number | null>(null);
+  const touchDeltaX = useRef<number>(0);
+  const didSwipeRef = useRef<boolean>(false);
+
   useEffect(() => {
+    let cancelled = false;
     const fetchHero = async () => {
       try {
         const data = await tmdb.getNowPlaying();
-        if (data && data.results && data.results.length > 3) {
-          setMovies(data.results.slice(0, 5));
+        if (!cancelled && data?.results?.length > 0) {
+          setMovies(data.results.slice(0, 6));
         }
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     fetchHero();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  if (loading || movies.length === 0) {
+  const goToNext = useCallback(() => {
+    setMovies((list) => {
+      if (list.length <= 1) return list;
+      setSlideDirection('next');
+      setCurrentIndex((prev) => (prev + 1) % list.length);
+      return list;
+    });
+  }, []);
+
+  const goToPrev = useCallback(() => {
+    setMovies((list) => {
+      if (list.length <= 1) return list;
+      setSlideDirection('prev');
+      setCurrentIndex((prev) => (prev - 1 + list.length) % list.length);
+      return list;
+    });
+  }, []);
+
+  // Auto-advance carousel from right to left
+  useEffect(() => {
+    if (movies.length <= 1 || isPaused) return;
+    const timer = setInterval(() => {
+      setSlideDirection('next');
+      setCurrentIndex((prev) => (prev + 1) % movies.length);
+    }, AUTO_ADVANCE_MS);
+    return () => clearInterval(timer);
+  }, [movies.length, isPaused, currentIndex]);
+
+  const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
+    setIsPaused(true);
+    touchStartX.current = e.touches[0].clientX;
+    touchStartY.current = e.touches[0].clientY;
+    touchDeltaX.current = 0;
+    didSwipeRef.current = false;
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLElement>) => {
+    if (touchStartX.current === null || touchStartY.current === null) return;
+    const dx = e.touches[0].clientX - touchStartX.current;
+    const dy = e.touches[0].clientY - touchStartY.current;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      touchDeltaX.current = dx;
+      if (Math.abs(dx) > 12) {
+        didSwipeRef.current = true;
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    const dx = touchDeltaX.current;
+    touchStartX.current = null;
+    touchStartY.current = null;
+    touchDeltaX.current = 0;
+    setIsPaused(false);
+
+    if (Math.abs(dx) > 35) {
+      if (dx < 0) {
+        goToNext();
+      } else {
+        goToPrev();
+      }
+    }
+  };
+
+  if (loading) {
     return (
-      <section className="h-screen flex items-center justify-center relative px-6 md:px-16">
-        <div className="text-center">Loading...</div>
+      <section className="min-h-[500px] sm:min-h-[560px] lg:min-h-[620px] flex items-center px-4 sm:px-6 md:px-12 lg:px-16 pt-20 pb-8 bg-bg-base">
+        <div className="max-w-[540px] w-full space-y-4 animate-pulse mx-auto lg:mx-0">
+          <div className="w-[126px] aspect-[2/3] bg-surface rounded-xl mx-auto lg:hidden" />
+          <div className="h-9 sm:h-12 bg-surface rounded-lg w-3/4 mx-auto lg:mx-0" />
+          <div className="h-5 bg-surface rounded w-1/2 mx-auto lg:mx-0" />
+          <div className="h-14 bg-surface rounded-lg w-full" />
+          <div className="flex gap-3 pt-1 justify-center lg:justify-start">
+            <div className="h-11 w-32 bg-surface rounded-full" />
+            <div className="h-11 w-28 bg-surface rounded-full" />
+          </div>
+        </div>
       </section>
     );
   }
 
-  const activeMovie = movies[currentIndex];
+  if (movies.length === 0) return null;
 
-  const handleAction = () => {
-    if (!user) onShowRestricted();
-    else onOpenDetail(activeMovie.id, 'movie');
+  const activeMovie = movies[currentIndex];
+  const releaseInfo = getReleaseStatus(activeMovie);
+  const backdrop780 = getTmdbImageUrl(activeMovie?.backdrop_path, 'w780');
+  const backdrop1280 = getTmdbImageUrl(activeMovie?.backdrop_path, 'w1280');
+  const releaseYear = activeMovie?.release_date?.slice(0, 4) || 'N/A';
+  const rating = activeMovie?.vote_average ? activeMovie.vote_average.toFixed(1) : null;
+  const genreNames = (activeMovie?.genre_ids || [])
+    .map((id: number) => TMDB_MOVIE_GENRES[id])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(', ');
+
+  const handleWatchAction = () => {
+    onOpenDetail(activeMovie.id, 'movie');
   };
 
+  const handleMyListAction = () => {
+    if (!user) {
+      onShowRestricted('Sign in to save titles to your personal watchlist.');
+      return;
+    }
+    onOpenDetail(activeMovie.id, 'movie');
+  };
+
+  const prevIdx = (currentIndex - 1 + movies.length) % movies.length;
+  const nextIdx = (currentIndex + 1) % movies.length;
+  const slideAnimClass = slideDirection === 'next' ? 'animate-hero-next' : 'animate-hero-prev';
+
   return (
-    <section className="min-h-screen flex flex-col xl:flex-row items-center justify-center xl:justify-between relative px-6 md:px-16 overflow-hidden pt-20 md:pt-0">
-      <div 
-        className="absolute inset-0 bg-cover bg-center z-0 transition-all duration-700 ease-in-out brightness-[0.85]"
-        style={{ backgroundImage: `url(https://image.tmdb.org/t/p/original${activeMovie?.backdrop_path})` }}
-      />
-      <div 
-        className="absolute inset-0 z-10 pointer-events-none" 
+    <section
+      onMouseEnter={() => setIsPaused(true)}
+      onMouseLeave={() => setIsPaused(false)}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      className="relative min-h-[500px] sm:min-h-[560px] lg:min-h-[620px] flex items-center px-4 sm:px-6 md:px-12 lg:px-16 pt-20 pb-8 overflow-hidden touch-pan-y select-none"
+    >
+      {/* Responsive Backdrop (w780 on mobile, w1280 on desktop) */}
+      {backdrop1280 && (
+        <img
+          key={`bg-${activeMovie.id}`}
+          src={backdrop1280}
+          srcSet={`${backdrop780} 780w, ${backdrop1280} 1280w`}
+          sizes="100vw"
+          alt={activeMovie?.title || 'Featured movie backdrop'}
+          decoding="async"
+          fetchPriority="high"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover object-center brightness-[0.55] animate-fadeIn pointer-events-none select-none"
+        />
+      )}
+
+      {/* Measured Contrast Scrim */}
+      <div
+        className="absolute inset-0 pointer-events-none"
         style={{
-          background: `linear-gradient(90deg, #050a10 5%, rgba(5,10,16,0.3) 45%, rgba(5,10,16,0.15) 95%), linear-gradient(0deg, #050a10 0%, transparent 25%)`
+          background:
+            'linear-gradient(90deg, rgba(5,10,16,0.92) 8%, rgba(5,10,16,0.72) 52%, rgba(5,10,16,0.35) 100%), linear-gradient(0deg, #050a10 2%, rgba(5,10,16,0.65) 45%, rgba(5,10,16,0.35) 100%)',
         }}
       />
 
-      <div className="max-w-full xl:max-w-[550px] z-20 relative text-center xl:text-left mt-10 md:mt-20 xl:mt-0">
-        <h1 className="text-[clamp(2.5rem,5vw,4.2rem)] font-extrabold leading-[1.05] mb-5 text-shadow-[0_4px_20px_rgba(0,0,0,0.6)] bg-gradient-to-br from-white to-[#e0e0ff] bg-clip-text text-transparent">
-          {activeMovie?.title}
-        </h1>
-        
-        <div className="flex items-center justify-center xl:justify-start gap-4 mb-6 text-[0.95rem] font-semibold">
-          <span>{activeMovie?.release_date?.slice(0,4)}</span>
-          <span className="bg-accent px-3 py-1 rounded text-white text-[0.85rem] font-bold">
-            {activeMovie?.adult ? '18+' : '12+'}
-          </span>
-          <span>Action</span>
-        </div>
-        
-        <p className="text-text-secondary leading-[1.7] mb-9 text-[1.05rem] max-w-[500px] mx-auto xl:mx-0">
-          {activeMovie?.overview?.length > 200 ? activeMovie.overview.slice(0, 200) + '...' : activeMovie?.overview}
-        </p>
-        
-        <div className="flex flex-wrap gap-4 items-center justify-center xl:justify-start">
-          <button 
-            className="bg-accent text-white border-none px-9 py-3.5 rounded-full font-bold text-[1.05rem] cursor-pointer flex items-center gap-2.5 transition-all duration-300 shadow-[0_6px_25px_rgba(255,69,0,0.4)] hover:brightness-110 hover:-translate-y-1 hover:shadow-[0_10px_35px_rgba(255,69,0,0.6)]"
-            onClick={handleAction}
+      <div className="relative z-10 w-full flex flex-col-reverse lg:flex-row items-center justify-between gap-5 sm:gap-7 lg:gap-10">
+        {/* Editorial Copy & Actions (glides smoothly on slide change) */}
+        <div
+          key={`copy-${activeMovie.id}-${currentIndex}`}
+          className={`max-w-[560px] w-full text-center lg:text-left ${slideAnimClass}`}
+        >
+          <h1
+            className="font-display text-[clamp(1.5rem,4vw,3.3rem)] font-extrabold leading-[1.12] tracking-tight text-white mb-2.5 sm:mb-3.5 line-clamp-2"
+            style={{ textWrap: 'balance' }}
           >
-            <Play className="w-5 h-5 fill-current" /> WATCH
-          </button>
-          <button 
-            className="bg-white/10 backdrop-blur-md border border-white/10 text-white px-9 py-3.5 rounded-full font-semibold text-[1.05rem] cursor-pointer transition-all duration-300 hover:bg-white/20 hover:-translate-y-1 hover:border-accent flex items-center gap-2.5"
-            onClick={handleAction}
+            {activeMovie?.title}
+          </h1>
+
+          {/* Unboxed Metadata Line */}
+          <div className="flex items-center justify-center lg:justify-start flex-wrap gap-x-2.5 gap-y-1 mb-3 sm:mb-4 text-xs sm:text-sm text-text-secondary font-medium tabular-nums">
+            <span>{releaseYear}</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-white font-semibold">{activeMovie?.adult ? '18+' : '12+'}</span>
+            {genreNames && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{genreNames}</span>
+              </>
+            )}
+            {rating && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-[#ffb400] font-semibold">
+                  <Star className="w-3.5 h-3.5 fill-current" />
+                  {rating}
+                </span>
+              </>
+            )}
+          </div>
+
+          <p className="text-text-secondary leading-relaxed mb-5 sm:mb-6 text-xs sm:text-base max-w-[50ch] mx-auto lg:mx-0 line-clamp-2 sm:line-clamp-3 lg:line-clamp-4">
+            {activeMovie?.overview || 'Explore full cast details, trailers, and streaming options.'}
+          </p>
+
+          <div className="flex flex-wrap gap-2 sm:gap-3 items-center justify-center lg:justify-start">
+            <button
+              type="button"
+              className="bg-accent text-white px-5 sm:px-7 min-h-[44px] rounded-full font-bold text-xs sm:text-sm cursor-pointer inline-flex items-center justify-center gap-2 transition-transform duration-150 hover:opacity-95 active:scale-[0.98] whitespace-nowrap"
+              onClick={handleWatchAction}
+            >
+              {releaseInfo.isUnreleased ? (
+                <>
+                  <Clock className="w-4 h-4" /> Coming Soon
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 fill-current" /> Watch Now
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              className="bg-surface/90 border border-white/15 text-white px-4 sm:px-6 min-h-[44px] rounded-full font-semibold text-xs sm:text-sm cursor-pointer inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors duration-150 hover:border-accent hover:bg-surface-elevated whitespace-nowrap"
+              onClick={handleMyListAction}
+            >
+              <Plus className="w-4 h-4" /> My List
+            </button>
+            <button
+              type="button"
+              className="text-text-secondary hover:text-white px-2.5 sm:px-3 min-h-[44px] font-medium text-xs sm:text-sm cursor-pointer inline-flex items-center gap-1.5 sm:gap-2 transition-colors duration-150 whitespace-nowrap"
+              onClick={handleWatchAction}
+            >
+              <PlayCircle className="w-5 h-5 text-accent" /> Trailer
+            </button>
+          </div>
+
+          {/* Carousel Indicators */}
+          <div className="flex items-center justify-center lg:justify-start gap-1 mt-4 sm:mt-5">
+            {movies.map((m, idx) => (
+              <button
+                key={m.id}
+                type="button"
+                aria-label={`Select featured title ${idx + 1}: ${m.title}`}
+                onClick={() => {
+                  setSlideDirection(idx >= currentIndex ? 'next' : 'prev');
+                  setCurrentIndex(idx);
+                }}
+                className="min-h-[36px] px-1.5 flex items-center justify-center cursor-pointer"
+              >
+                <span
+                  className={`block h-1.5 rounded-full transition-all duration-200 ${
+                    idx === currentIndex ? 'w-7 bg-accent' : 'w-2 bg-white/25 hover:bg-white/45'
+                  }`}
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Interactive Poster Showcase (Visible on BOTH Mobile and Desktop, glides R->L) */}
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+          <button
+            type="button"
+            aria-label="Previous featured movie"
+            onClick={goToPrev}
+            className="hidden sm:flex w-10 h-10 lg:w-11 lg:h-11 rounded-full bg-surface/90 border border-white/10 text-white items-center justify-center hover:border-accent hover:text-accent transition-colors cursor-pointer shrink-0"
           >
-            <Plus className="w-5 h-5" /> MY LIST
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+
+          <div
+            key={`posters-${currentIndex}`}
+            className={`flex items-center gap-2.5 sm:gap-3 ${slideAnimClass}`}
+          >
+            {[prevIdx, currentIndex, nextIdx].map((idx, slot) => {
+              const m = movies[idx];
+              const isCenter = slot === 1;
+              return (
+                <button
+                  key={`${m.id}-${slot}`}
+                  type="button"
+                  onClick={() => {
+                    if (didSwipeRef.current) {
+                      didSwipeRef.current = false;
+                      return;
+                    }
+                    if (isCenter) {
+                      handleWatchAction();
+                    } else {
+                      setSlideDirection(slot === 2 ? 'next' : 'prev');
+                      setCurrentIndex(idx);
+                    }
+                  }}
+                  aria-label={m.title}
+                  className={`relative rounded-xl overflow-hidden border transition-transform duration-200 cursor-pointer bg-surface shrink-0 ${
+                    isCenter
+                      ? 'w-[126px] sm:w-[168px] lg:w-[210px] aspect-[2/3] border-accent scale-100 opacity-100 shadow-[0_14px_32px_rgba(0,0,0,0.65)]'
+                      : 'w-[82px] sm:w-[120px] lg:w-[155px] aspect-[2/3] border-white/10 opacity-60 hover:opacity-90 scale-95'
+                  }`}
+                >
+                  <MediaPoster
+                    src={getTmdbImageUrl(m.poster_path, 'w342')}
+                    alt={m.title}
+                    mediaType="movie"
+                    loading="eager"
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            aria-label="Next featured movie"
+            onClick={goToNext}
+            className="hidden sm:flex w-10 h-10 lg:w-11 lg:h-11 rounded-full bg-surface/90 border border-white/10 text-white items-center justify-center hover:border-accent hover:text-accent transition-colors cursor-pointer shrink-0"
+          >
+            <ChevronRight className="w-5 h-5" />
           </button>
         </div>
-      </div>
-
-      <div className="hidden xl:flex items-center justify-center relative w-[48vw] h-[420px] z-20 hero-carousel">
-        {movies.map((m, index) => {
-          let className = "carousel-item absolute w-[210px] h-[315px] rounded-2xl bg-cover bg-center cursor-pointer shadow-[0_25px_50px_rgba(0,0,0,0.7)]";
-          let style: any = { backgroundImage: `url(https://image.tmdb.org/t/p/w500${m.poster_path})` };
-          
-          if (index === currentIndex) {
-            className += " active";
-          } else if (index === currentIndex - 1) {
-            className += " prev";
-          } else if (index === currentIndex + 1) {
-            className += " next";
-          } else {
-            style.display = 'none';
-          }
-
-          return (
-            <div 
-              key={m.id}
-              className={className}
-              style={style}
-              onClick={() => setCurrentIndex(index)}
-            />
-          );
-        })}
-      </div>
-
-      <div 
-        className="relative xl:absolute bottom-0 xl:bottom-10 left-0 xl:left-16 flex items-center justify-center xl:justify-start gap-2.5 cursor-pointer font-semibold transition-colors duration-200 text-text-secondary hover:text-accent mt-8 xl:mt-0 z-20"
-        onClick={handleAction}
-      >
-        <PlayCircle className="w-6 h-6" /> WATCH TRAILER
       </div>
     </section>
   );

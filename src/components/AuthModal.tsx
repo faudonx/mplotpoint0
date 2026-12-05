@@ -1,12 +1,13 @@
-import { useState, useRef } from 'react';
-import { X, LogIn, UserPlus } from 'lucide-react';
+import { useState, useRef, useEffect, type FormEvent } from 'react';
+import { X, LogIn, UserPlus, AlertCircle } from 'lucide-react';
 import { auth, db, googleProvider } from '../lib/firebase';
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
 import { doc, setDoc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
 
-export function AuthModal({ isOpen, onClose }: any) {
+export function AuthModal({ isOpen, onClose, onNotify }: any) {
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const swipeRef = useRef<HTMLDivElement>(null);
 
   // Form states
@@ -17,145 +18,201 @@ export function AuthModal({ isOpen, onClose }: any) {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg('');
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const isNicknameAvailable = async (nickname: string) => {
-    const q = query(collection(db, "users"), where("nickname", "==", nickname));
-    const snap = await getDocs(q);
-    return snap.empty;
+    try {
+      const q = query(collection(db, 'users'), where('nickname', '==', nickname));
+      const snap = await getDocs(q);
+      return snap.empty;
+    } catch {
+      return true;
+    }
   };
 
   const getUserByNickname = async (nickname: string) => {
-    const q = query(collection(db, "users"), where("nickname", "==", nickname));
+    const q = query(collection(db, 'users'), where('nickname', '==', nickname));
     const snap = await getDocs(q);
     if (!snap.empty) return { email: snap.docs[0].data().email };
     return null;
   };
 
   const generateUniqueNickname = async (baseName: string) => {
-    let nickname = baseName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cleanBase = baseName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
+    let nickname = cleanBase;
     let counter = 1;
     while (!(await isNicknameAvailable(nickname))) {
-      nickname = baseName.toLowerCase().replace(/[^a-z0-9]/g, '') + counter;
+      nickname = `${cleanBase}${counter}`;
       counter++;
     }
     return nickname;
   };
 
   const handleGoogleSignIn = async () => {
+    setErrorMsg('');
     setLoading(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       const user = result.user;
       const userDocRef = doc(db, 'users', user.uid);
       const userDoc = await getDoc(userDocRef);
-      
+
       if (!userDoc.exists()) {
         const displayName = user.displayName || user.email?.split('@')[0] || 'User';
-        const nameParts = displayName.split(' ');
-        const firstName = nameParts[0] || '';
+        const firstName = displayName.split(' ')[0] || '';
         const nickname = await generateUniqueNickname(firstName || user.email?.split('@')[0] || 'user');
-        
+
         await setDoc(userDocRef, {
           fullName: displayName,
-          nickname: nickname,
+          nickname,
           email: user.email,
           photoURL: user.photoURL || null,
           provider: 'google',
-          createdAt: new Date().toISOString()
+          createdAt: new Date().toISOString(),
         });
       }
+      onNotify?.('Signed in with Google', 'success');
       onClose();
     } catch (error: any) {
       if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
-        alert('Google Sign-In failed: ' + error.message);
+        setErrorMsg(error.message || 'Google Sign-In failed. Please try again.');
       }
     } finally {
       setLoading(false);
     }
   };
 
-  const handleLogin = async () => {
-    if (!loginNickname || !loginPassword) return alert('Fill both fields');
+  const handleLogin = async (e?: FormEvent) => {
+    e?.preventDefault();
+    setErrorMsg('');
+    const identifier = loginNickname.trim();
+    if (!identifier || !loginPassword) {
+      setErrorMsg('Please enter both username/email and password.');
+      return;
+    }
     setLoading(true);
     try {
-      const userData = await getUserByNickname(loginNickname);
-      if (!userData) {
-        alert('Nickname not found');
-        return;
+      let targetEmail = identifier;
+      if (!identifier.includes('@')) {
+        try {
+          const userData = await getUserByNickname(identifier);
+          if (!userData) {
+            setErrorMsg('Username not found. Try signing in with your email address.');
+            return;
+          }
+          targetEmail = userData.email;
+        } catch (lookupErr: any) {
+          if (lookupErr?.code === 'permission-denied') {
+            setErrorMsg('Please enter your email address (or use Google Sign-In) to log in.');
+            return;
+          }
+          throw lookupErr;
+        }
       }
-      await signInWithEmailAndPassword(auth, userData.email, loginPassword);
+      await signInWithEmailAndPassword(auth, targetEmail, loginPassword);
+      onNotify?.('Welcome back!', 'success');
       onClose();
-    } catch (e: any) {
-      alert('Login failed: ' + e.message);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Invalid credentials. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRegister = async () => {
-    if (!regFullName || !regNickname || !regEmail || !regPassword || regPassword.length < 6) {
-      return alert('All fields required, password min 6');
+  const handleRegister = async (e?: FormEvent) => {
+    e?.preventDefault();
+    setErrorMsg('');
+    if (!regFullName.trim() || !regNickname.trim() || !regEmail.trim() || regPassword.length < 6) {
+      setErrorMsg('All fields are required and password must be at least 6 characters.');
+      return;
     }
     setLoading(true);
     try {
-      if (!(await isNicknameAvailable(regNickname))) {
-        alert('Nickname taken');
+      if (!(await isNicknameAvailable(regNickname.trim()))) {
+        setErrorMsg('That username is already taken.');
         return;
       }
-      const cred = await createUserWithEmailAndPassword(auth, regEmail, regPassword);
-      await setDoc(doc(db, "users", cred.user.uid), { 
-        fullName: regFullName, 
-        nickname: regNickname, 
-        email: regEmail, 
+      const cred = await createUserWithEmailAndPassword(auth, regEmail.trim(), regPassword);
+      await setDoc(doc(db, 'users', cred.user.uid), {
+        fullName: regFullName.trim(),
+        nickname: regNickname.trim(),
+        email: regEmail.trim(),
         photoURL: null,
         provider: 'email',
-        createdAt: new Date().toISOString() 
+        createdAt: new Date().toISOString(),
       });
+      onNotify?.('Account created successfully!', 'success');
       onClose();
-    } catch (e: any) {
-      alert('Registration failed: ' + e.message);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   const toggleView = (login: boolean) => {
+    setErrorMsg('');
     setIsLogin(login);
     if (swipeRef.current) {
       swipeRef.current.scrollTo({
         left: login ? 0 : swipeRef.current.clientWidth,
-        behavior: 'smooth'
+        behavior: 'smooth',
       });
     }
   };
 
   return (
-    <div className="fixed inset-0 bg-black/95 backdrop-blur-md flex items-center justify-center z-[10000] animate-fadeIn" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="w-[90%] max-w-[450px] bg-modal-bg rounded-2xl p-8 border border-white/10 relative max-h-[90vh] overflow-y-auto animate-scaleIn">
-        <button className="absolute top-4 right-6 text-white hover:text-accent transition-colors" onClick={onClose}>
-          <X className="w-6 h-6" />
+    <div
+      className="fixed inset-0 bg-black/85 flex items-start sm:items-center justify-center z-[11500] animate-fadeIn pt-16 sm:pt-20 pb-6 px-3 sm:px-4 overflow-y-auto"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="w-full max-w-[440px] bg-modal-bg rounded-2xl p-5 sm:p-7 border border-white/10 relative max-h-[86vh] overflow-y-auto animate-scaleIn shadow-2xl">
+        <button
+          type="button"
+          aria-label="Close authentication modal"
+          className="absolute top-3 right-3 text-text-secondary hover:text-white transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer"
+          onClick={onClose}
+        >
+          <X className="w-5 h-5" />
         </button>
 
-        <div 
+        {errorMsg && (
+          <div className="mt-4 mb-2 flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        <div
           ref={swipeRef}
-          className="flex overflow-x-auto snap-x snap-mandatory gap-0 scrollbar-hide rounded-2xl my-4"
+          className="flex overflow-x-auto snap-x snap-mandatory gap-0 scrollbar-hide rounded-xl my-2"
           onScroll={(e) => {
             const el = e.currentTarget;
             setIsLogin(el.scrollLeft < el.clientWidth / 2);
           }}
         >
           {/* Login Card */}
-          <div className="min-w-full snap-start p-2">
-            <h3 className="text-3xl font-bold mb-2">Welcome Back</h3>
-            <p className="text-text-secondary mb-8 text-[0.95rem]">Login to continue your cinematic journey</p>
-            
-            <button 
-              className="w-full p-3.5 bg-white text-[#1f1f1f] border border-[#dadce0] rounded-xl font-semibold text-[0.95rem] cursor-pointer transition-all duration-200 flex items-center justify-center gap-3 mb-4 hover:bg-[#f8f9fa] hover:shadow-[0_2px_8px_rgba(0,0,0,0.15)] hover:-translate-y-px active:translate-y-0 disabled:opacity-70 disabled:pointer-events-none"
+          <form className="min-w-full snap-start p-1" onSubmit={handleLogin}>
+            <h3 className="font-display text-2xl font-bold mb-1.5">Welcome Back</h3>
+            <p className="text-text-secondary mb-6 text-sm">Login to continue watching and saving favorites</p>
+
+            <button
+              type="button"
+              className="w-full p-3 bg-white text-[#1f1f1f] border border-[#dadce0] rounded-xl font-semibold text-sm cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-3 mb-4 hover:opacity-95 disabled:opacity-60 disabled:pointer-events-none"
               onClick={handleGoogleSignIn}
               disabled={loading}
             >
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M19.6 10.227c0-.709-.064-1.39-.182-2.045H10v3.868h5.382a4.6 4.6 0 01-1.996 3.018v2.51h3.232c1.891-1.742 2.982-4.305 2.982-7.35z" fill="#4285F4"/>
                 <path d="M10 20c2.7 0 4.964-.895 6.618-2.423l-3.232-2.509c-.895.6-2.04.955-3.386.955-2.605 0-4.81-1.76-5.595-4.123H1.064v2.59A9.996 9.996 0 0010 20z" fill="#34A853"/>
                 <path d="M4.405 11.9c-.2-.6-.314-1.24-.314-1.9 0-.66.114-1.3.314-1.9V5.51H1.064A9.996 9.996 0 000 10c0 1.614.386 3.14 1.064 4.49l3.34-2.59z" fill="#FBBC05"/>
@@ -163,55 +220,66 @@ export function AuthModal({ isOpen, onClose }: any) {
               </svg>
               Continue with Google
             </button>
-            
-            <div className="flex items-center my-6 text-text-secondary text-[0.85rem] before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
-              <span className="px-4">or</span>
+
+            <div className="flex items-center my-5 text-text-secondary text-xs before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
+              <span className="px-3">or</span>
             </div>
-            
-            <div className="relative mb-6">
-              <input 
-                type="text" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+
+            <div className="relative mb-5">
+              <input
+                type="text"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={loginNickname}
-                onChange={e => setLoginNickname(e.target.value)}
+                onChange={(e) => setLoginNickname(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Username</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Username or Email
+              </label>
             </div>
-            <div className="relative mb-6">
-              <input 
-                type="password" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+            <div className="relative mb-5">
+              <input
+                type="password"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={loginPassword}
-                onChange={e => setLoginPassword(e.target.value)}
+                onChange={(e) => setLoginPassword(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Password</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Password
+              </label>
             </div>
-            <button 
-              className="w-full p-4 bg-accent text-white border-none rounded-xl text-base font-bold cursor-pointer transition-all duration-200 mt-4 flex items-center justify-center gap-2 hover:brightness-110 hover:-translate-y-0.5 hover:shadow-[0_10px_25px_rgba(255,69,0,0.3)] disabled:opacity-70 disabled:pointer-events-none"
-              onClick={handleLogin}
+            <button
+              type="submit"
+              className="w-full p-3.5 bg-accent text-white rounded-xl text-sm font-bold cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60 disabled:pointer-events-none"
               disabled={loading}
             >
-              <LogIn className="w-5 h-5" /> Log In
+              <LogIn className="w-4 h-4" /> {loading ? 'Signing in...' : 'Log In'}
             </button>
-            <div className="text-center mt-6 text-text-secondary text-[0.9rem]">
-              Don't have an account? 
-              <button className="text-accent font-semibold cursor-pointer bg-transparent border-none p-0 ml-1 hover:underline" onClick={() => toggleView(false)}>Sign up</button>
+            <div className="text-center mt-5 text-text-secondary text-sm">
+              Don't have an account?
+              <button
+                type="button"
+                className="text-accent font-semibold cursor-pointer bg-transparent p-0 ml-1.5 hover:underline"
+                onClick={() => toggleView(false)}
+              >
+                Sign up
+              </button>
             </div>
-          </div>
+          </form>
 
           {/* Register Card */}
-          <div className="min-w-full snap-start p-2">
-            <h3 className="text-3xl font-bold mb-2">Create Account</h3>
-            <p className="text-text-secondary mb-8 text-[0.95rem]">Join MPlotPoint and start exploring</p>
-            
-            <button 
-              className="w-full p-3.5 bg-white text-[#1f1f1f] border border-[#dadce0] rounded-xl font-semibold text-[0.95rem] cursor-pointer transition-all duration-200 flex items-center justify-center gap-3 mb-4 hover:bg-[#f8f9fa] hover:shadow-[0_2px_8px_rgba(0,0,0,0.15)] hover:-translate-y-px active:translate-y-0 disabled:opacity-70 disabled:pointer-events-none"
+          <form className="min-w-full snap-start p-1" onSubmit={handleRegister}>
+            <h3 className="font-display text-2xl font-bold mb-1.5">Create Account</h3>
+            <p className="text-text-secondary mb-6 text-sm">Join MPlotPoint and build your watchlist</p>
+
+            <button
+              type="button"
+              className="w-full p-3 bg-white text-[#1f1f1f] border border-[#dadce0] rounded-xl font-semibold text-sm cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-3 mb-4 hover:opacity-95 disabled:opacity-60 disabled:pointer-events-none"
               onClick={handleGoogleSignIn}
               disabled={loading}
             >
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M19.6 10.227c0-.709-.064-1.39-.182-2.045H10v3.868h5.382a4.6 4.6 0 01-1.996 3.018v2.51h3.232c1.891-1.742 2.982-4.305 2.982-7.35z" fill="#4285F4"/>
                 <path d="M10 20c2.7 0 4.964-.895 6.618-2.423l-3.232-2.509c-.895.6-2.04.955-3.386.955-2.605 0-4.81-1.76-5.595-4.123H1.064v2.59A9.996 9.996 0 0010 20z" fill="#34A853"/>
                 <path d="M4.405 11.9c-.2-.6-.314-1.24-.314-1.9 0-.66.114-1.3.314-1.9V5.51H1.064A9.996 9.996 0 000 10c0 1.614.386 3.14 1.064 4.49l3.34-2.59z" fill="#FBBC05"/>
@@ -219,68 +287,96 @@ export function AuthModal({ isOpen, onClose }: any) {
               </svg>
               Sign up with Google
             </button>
-            
-            <div className="flex items-center my-6 text-text-secondary text-[0.85rem] before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
-              <span className="px-4">or</span>
+
+            <div className="flex items-center my-5 text-text-secondary text-xs before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
+              <span className="px-3">or</span>
             </div>
-            
-            <div className="relative mb-6">
-              <input 
-                type="text" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+
+            <div className="relative mb-4">
+              <input
+                type="text"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={regFullName}
-                onChange={e => setRegFullName(e.target.value)}
+                onChange={(e) => setRegFullName(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Full Name</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Full Name
+              </label>
             </div>
-            <div className="relative mb-6">
-              <input 
-                type="text" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+            <div className="relative mb-4">
+              <input
+                type="text"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={regNickname}
-                onChange={e => setRegNickname(e.target.value)}
+                onChange={(e) => setRegNickname(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Username</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Username
+              </label>
             </div>
-            <div className="relative mb-6">
-              <input 
-                type="email" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+            <div className="relative mb-4">
+              <input
+                type="email"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={regEmail}
-                onChange={e => setRegEmail(e.target.value)}
+                onChange={(e) => setRegEmail(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Email Address</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Email Address
+              </label>
             </div>
-            <div className="relative mb-6">
-              <input 
-                type="password" 
-                placeholder=" " 
-                className="floating-input w-full p-4 border-2 border-white/10 rounded-xl bg-[#1e3347]/30 text-white text-base transition-all duration-300 focus:outline-none focus:border-accent focus:bg-[#1e3347]/50"
+            <div className="relative mb-5">
+              <input
+                type="password"
+                placeholder=" "
+                className="floating-input w-full p-3.5 border border-white/15 rounded-xl bg-surface text-white text-base sm:text-sm transition-colors focus:outline-none focus:border-accent"
                 value={regPassword}
-                onChange={e => setRegPassword(e.target.value)}
+                onChange={(e) => setRegPassword(e.target.value)}
               />
-              <label className="absolute left-5 top-4 text-[#8a9aa8] pointer-events-none transition-all duration-200 bg-transparent px-1 text-[0.95rem]">Password</label>
+              <label className="absolute left-4 top-3.5 text-text-secondary pointer-events-none transition-all duration-150 px-1 text-sm">
+                Password
+              </label>
             </div>
-            <button 
-              className="w-full p-4 bg-accent text-white border-none rounded-xl text-base font-bold cursor-pointer transition-all duration-200 mt-4 flex items-center justify-center gap-2 hover:brightness-110 hover:-translate-y-0.5 hover:shadow-[0_10px_25px_rgba(255,69,0,0.3)] disabled:opacity-70 disabled:pointer-events-none"
-              onClick={handleRegister}
+            <button
+              type="submit"
+              className="w-full p-3.5 bg-accent text-white rounded-xl text-sm font-bold cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-60 disabled:pointer-events-none"
               disabled={loading}
             >
-              <UserPlus className="w-5 h-5" /> Create Account
+              <UserPlus className="w-4 h-4" /> {loading ? 'Creating...' : 'Create Account'}
             </button>
-            <div className="text-center mt-6 text-text-secondary text-[0.9rem]">
-              Already have an account? 
-              <button className="text-accent font-semibold cursor-pointer bg-transparent border-none p-0 ml-1 hover:underline" onClick={() => toggleView(true)}>Log in</button>
+            <div className="text-center mt-5 text-text-secondary text-sm">
+              Already have an account?
+              <button
+                type="button"
+                className="text-accent font-semibold cursor-pointer bg-transparent p-0 ml-1.5 hover:underline"
+                onClick={() => toggleView(true)}
+              >
+                Log in
+              </button>
             </div>
-          </div>
+          </form>
         </div>
 
-        <div className="flex justify-center gap-3 my-4">
-          <span className={`w-3 h-3 rounded-full cursor-pointer transition-all duration-300 ${isLogin ? 'bg-accent w-8' : 'bg-text-secondary'}`} onClick={() => toggleView(true)}></span>
-          <span className={`w-3 h-3 rounded-full cursor-pointer transition-all duration-300 ${!isLogin ? 'bg-accent w-8' : 'bg-text-secondary'}`} onClick={() => toggleView(false)}></span>
+        <div className="flex justify-center gap-2.5 mt-3">
+          <button
+            type="button"
+            aria-label="Show login form"
+            className={`h-2 rounded-full cursor-pointer transition-all duration-200 ${
+              isLogin ? 'bg-accent w-7' : 'bg-white/25 w-2'
+            }`}
+            onClick={() => toggleView(true)}
+          />
+          <button
+            type="button"
+            aria-label="Show registration form"
+            className={`h-2 rounded-full cursor-pointer transition-all duration-200 ${
+              !isLogin ? 'bg-accent w-7' : 'bg-white/25 w-2'
+            }`}
+            onClick={() => toggleView(false)}
+          />
         </div>
       </div>
     </div>
