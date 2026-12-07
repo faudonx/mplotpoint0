@@ -17,18 +17,18 @@ export interface EmbedTelemetryEvent {
 
 export const STREAM_SERVERS: StreamServer[] = [
   { id: 'vidlink.pro', label: 'Server 1', badge: 'Fast', supportsTelemetry: true },
-  { id: 'vidcore.org', label: 'Server 2', badge: 'Adaptive', supportsTelemetry: false },
-  { id: 'vidfast.vc', label: 'Server 3', badge: 'HD', supportsTelemetry: true },
-  { id: 'vidnest.fun', label: 'Server 4', badge: 'Clean', supportsTelemetry: false },
-  { id: 'vidsrc.pm', label: 'Server 5', badge: 'Multi', supportsTelemetry: false },
+  { id: 'vidfast.vc', label: 'Server 2', badge: 'HD', supportsTelemetry: true },
+  { id: 'vidnest.fun', label: 'Server 3', badge: 'Clean', supportsTelemetry: false },
+  { id: 'vidsrc.pm', label: 'Server 4', badge: 'Multi', supportsTelemetry: false },
+  { id: 'vidsrc.su', label: 'Server 5', badge: 'Backup', supportsTelemetry: false },
 ];
 
 export const ANIME_STREAM_SERVERS: StreamServer[] = [
-  { id: 'vidlink.pro', label: 'Server 1', badge: 'Sub/Dub', supportsTelemetry: true },
-  { id: 'vidnest.fun', label: 'Server 2', badge: 'Kwik/Pahe', supportsTelemetry: false },
-  { id: 'vidfast.vc', label: 'Server 3', badge: 'HD', supportsTelemetry: true },
-  { id: 'vidcore.org', label: 'Server 4', badge: 'Adaptive', supportsTelemetry: false },
-  { id: 'vidsrc.pm', label: 'Server 5', badge: 'Multi', supportsTelemetry: false },
+  { id: 'vidlink.pro', label: 'Server 1', badge: 'Fast', supportsTelemetry: true },
+  { id: 'vidfast.vc', label: 'Server 2', badge: 'HD', supportsTelemetry: true },
+  { id: 'vidnest.fun', label: 'Server 3', badge: 'Clean', supportsTelemetry: false },
+  { id: 'vidsrc.pm', label: 'Server 4', badge: 'Multi', supportsTelemetry: false },
+  { id: 'vidsrc.su', label: 'Server 5', badge: 'Backup', supportsTelemetry: false },
 ];
 
 export const QUALITY_PRESET_OPTIONS: {
@@ -44,8 +44,6 @@ export const QUALITY_PRESET_OPTIONS: {
 const TRUSTED_EMBED_ORIGINS = new Set([
   'https://vidlink.pro',
   'https://www.vidlink.pro',
-  'https://vidcore.org',
-  'https://www.vidcore.org',
   'https://vidfast.vc',
   'https://www.vidfast.vc',
   'https://vidfast.pro',
@@ -54,6 +52,8 @@ const TRUSTED_EMBED_ORIGINS = new Set([
   'https://www.vidnest.fun',
   'https://vidsrc.pm',
   'https://www.vidsrc.pm',
+  'https://vidsrc.su',
+  'https://www.vidsrc.su',
 ]);
 
 export function normalizeQualityPreset(raw: string | null | undefined): QualityPreset {
@@ -76,9 +76,6 @@ export function buildEmbedUrl({
   season,
   episode,
   startAtSeconds = 0,
-  isAnime = false,
-  malId = null,
-  anilistId = null,
 }: {
   source: string;
   mediaType: 'movie' | 'tv';
@@ -92,14 +89,6 @@ export function buildEmbedUrl({
 }): string {
   const seek = startAtSeconds > 10 ? Math.floor(startAtSeconds) : 0;
 
-  if (source === 'vidcore.org') {
-    const base =
-      mediaType === 'movie'
-        ? `https://vidcore.org/embed/movie/${tmdbId}`
-        : `https://vidcore.org/embed/tv/${tmdbId}/${season}/${episode}`;
-    return seek > 0 ? `${base}?t=${seek}` : base;
-  }
-
   if (source === 'vidfast.vc') {
     const base =
       mediaType === 'movie'
@@ -109,10 +98,6 @@ export function buildEmbedUrl({
   }
 
   if (source === 'vidnest.fun') {
-    if (isAnime && anilistId && mediaType === 'tv' && season === 1) {
-      const animeBase = `https://vidnest.fun/anime/${anilistId}/${episode}/sub`;
-      return seek > 0 ? `${animeBase}?t=${seek}` : animeBase;
-    }
     const base =
       mediaType === 'movie'
         ? `https://vidnest.fun/movie/${tmdbId}`
@@ -128,12 +113,15 @@ export function buildEmbedUrl({
     return seek > 0 ? `${base}?t=${seek}` : base;
   }
 
-  // Default: vidlink.pro (supports dedicated MAL anime endpoint on Season 1 and TMDB fallback for multi-season)
-  if (isAnime && malId && mediaType === 'tv' && season === 1) {
-    const animeVidlink = `https://vidlink.pro/anime/${malId}/${episode}/sub?fallback=true&primaryColor=ff4500&secondaryColor=1e293b&iconColor=ff4500`;
-    return seek > 0 ? `${animeVidlink}&start=${seek}&t=${seek}` : animeVidlink;
+  if (source === 'vidsrc.su') {
+    const base =
+      mediaType === 'movie'
+        ? `https://vidsrc.su/embed/movie/${tmdbId}`
+        : `https://vidsrc.su/embed/tv/${tmdbId}/${season}/${episode}`;
+    return seek > 0 ? `${base}?t=${seek}` : base;
   }
 
+  // Default: vidlink.pro (multi-button default controller with brand orange theme & poster preview)
   const vidlinkBase =
     mediaType === 'movie'
       ? `https://vidlink.pro/movie/${tmdbId}?primaryColor=ff4500&secondaryColor=1e293b&iconColor=ff4500&icons=default&poster=true&title=false&autoplay=false`

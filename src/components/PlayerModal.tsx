@@ -28,6 +28,7 @@ import {
   Play,
   X,
   Settings,
+  Shield,
   MessageSquare,
   Send,
   Maximize2,
@@ -108,7 +109,13 @@ export function PlayerModal({
   const [jikanStreaming, setJikanStreaming] = useState<any[]>([]);
   const [jikanAnime, setJikanAnime] = useState<any>(null);
   const [malId, setMalId] = useState<number | null>(item?.mal_id || null);
-  const [anilistId, setAnilistId] = useState<number | null>(null);
+  const [popupShield, setPopupShield] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('popup_shield') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [fallbackLayer, setFallbackLayer] = useState<'primary' | 'official' | 'trailer' | 'error'>('primary');
   const [activeSource, setActiveSource] = useState('vidlink.pro');
   const [iframeLoaded, setIframeLoaded] = useState(false);
@@ -169,7 +176,6 @@ export function PlayerModal({
     setJikanStreaming([]);
     setJikanAnime(null);
     setMalId(item.mal_id || null);
-    setAnilistId(null);
     setFallbackLayer('primary');
     setActiveSource('vidlink.pro');
     setUserLiked(false);
@@ -785,14 +791,7 @@ export function PlayerModal({
         }
       }
 
-      if (isAnimation) {
-        const title = item.title || item.name;
-        jikan.findAnilistId(resolvedMalId, title).then((resolvedAniId) => {
-          if (!cancelledRef.current && resolvedAniId) {
-            setAnilistId(resolvedAniId);
-          }
-        });
-      }
+
 
       if (isAnimation && resolvedMalId) {
         try {
@@ -854,9 +853,6 @@ export function PlayerModal({
     season: seasonNum,
     episode: episodeNum,
     startAtSeconds: initialSeekTime,
-    isAnime: isAnimation,
-    malId,
-    anilistId,
   });
 
   const handleLike = async () => {
@@ -1306,10 +1302,15 @@ export function PlayerModal({
                 ) : fallbackLayer === 'primary' ? (
                   <div className="absolute inset-0">
                     <iframe
-                      key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}-${iframeReloadNonce}`}
+                      key={`${activeSource}-${item.id}-${seasonNum}-${episodeNum}-${iframeReloadNonce}-${popupShield ? 'shield' : 'std'}`}
                       src={finalEmbedUrl}
                       allowFullScreen
                       allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                      sandbox={
+                        popupShield
+                          ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
+                          : undefined
+                      }
                       referrerPolicy="origin"
                       title={`${title} Video Player`}
                       onLoad={() => {
@@ -1737,6 +1738,46 @@ export function PlayerModal({
                               </div>
                               <p className="mt-1.5 text-[10px] leading-snug text-text-secondary">
                                 Exact stream bitrate adjusts inside the player gear.
+                              </p>
+                            </div>
+
+                            {/* Popup Shield Section */}
+                            <div className="px-2 py-2.5 border-b border-white/[0.08]">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                                  <Shield className="w-3.5 h-3.5 text-accent" />
+                                  Popup Shield
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={popupShield}
+                                  aria-label="Toggle Popup Shield"
+                                  onClick={() => {
+                                    const next = !popupShield;
+                                    setPopupShield(next);
+                                    try {
+                                      localStorage.setItem('popup_shield', String(next));
+                                    } catch {
+                                      // Ignore storage errors
+                                    }
+                                    setIframeReloadNonce((n) => n + 1);
+                                    onNotify?.(
+                                      next ? 'Popup Shield enabled' : 'Popup Shield disabled',
+                                      next ? 'success' : 'info'
+                                    );
+                                  }}
+                                  className={`min-h-[28px] px-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                    popupShield
+                                      ? 'bg-accent text-white shadow-sm'
+                                      : 'bg-white/10 hover:bg-white/15 text-text-secondary'
+                                  }`}
+                                >
+                                  <span>{popupShield ? 'On' : 'Off'}</span>
+                                </button>
+                              </div>
+                              <p className="mt-1.5 text-[10px] leading-snug text-text-secondary">
+                                Blocks new-tab popups. Turn off if a mirror fails to load.
                               </p>
                             </div>
 
