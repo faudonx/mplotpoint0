@@ -98,6 +98,38 @@ export function getReleaseStatus(item: any) {
   };
 }
 
+export function isRecentTheatricalRelease(item: any, windowDays = 45): boolean {
+  if (!item) return false;
+  const info = getReleaseStatus(item);
+  if (info.isUnreleased || !info.releaseDate) return false;
+
+  const [y, m, d] = info.releaseDate.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const releaseMs = new Date(y, m - 1, d).getTime();
+  if (Number.isNaN(releaseMs)) return false;
+
+  const daysSinceRelease = (Date.now() - releaseMs) / 86400000;
+  if (daysSinceRelease < 0 || daysSinceRelease > windowDays) return false;
+
+  // If TMDB release_dates already lists a Digital (4), Physical (5), or TV (6) release on or before today, streams should exist
+  const todayStr = getTodayDateString();
+  const countryEntries = item?.release_dates?.results;
+  if (Array.isArray(countryEntries)) {
+    const hasDigitalOrHomeRelease = countryEntries.some((entry: any) =>
+      Array.isArray(entry?.release_dates) &&
+      entry.release_dates.some(
+        (rd: any) =>
+          (rd?.type === 4 || rd?.type === 5 || rd?.type === 6) &&
+          typeof rd?.release_date === 'string' &&
+          rd.release_date.slice(0, 10) <= todayStr
+      )
+    );
+    if (hasDigitalOrHomeRelease) return false;
+  }
+
+  return true;
+}
+
 export function getYoutubeTrailerKey(item: any, jikanData?: any): string | null {
   const videos = item?.videos?.results;
   if (Array.isArray(videos) && videos.length > 0) {

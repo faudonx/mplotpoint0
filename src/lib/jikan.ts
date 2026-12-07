@@ -160,4 +160,37 @@ export const jikan = {
     if (!anime?.trailer?.youtube_id) return null;
     return `https://www.youtube.com/embed/${anime.trailer.youtube_id}?rel=0&modestbranding=1&autoplay=1`;
   },
+
+  findAnilistId: async (malId?: number | null, title?: string): Promise<number | null> => {
+    const cacheKey = malId ? `mal:${malId}` : title ? `title:${title.toLowerCase()}` : '';
+    if (!cacheKey) return null;
+    if (cache[cacheKey] && cache[cacheKey].expiry > Date.now()) {
+      return cache[cacheKey].data;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4000);
+    try {
+      const query = malId
+        ? 'query ($idMal: Int) { Media(idMal: $idMal, type: ANIME) { id } }'
+        : 'query ($search: String) { Media(search: $search, type: ANIME) { id } }';
+      const variables = malId ? { idMal: malId } : { search: title };
+
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query, variables }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const id = json?.data?.Media?.id ?? null;
+      cache[cacheKey] = { data: id, expiry: Date.now() + CACHE_DURATION };
+      return id;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  },
 };

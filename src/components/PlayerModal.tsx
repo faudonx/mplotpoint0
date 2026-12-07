@@ -36,6 +36,7 @@ import {
   tmdb,
   getTmdbImageUrl,
   getReleaseStatus,
+  isRecentTheatricalRelease,
   isFutureDate,
   formatReleaseDate,
   getYoutubeTrailerKey,
@@ -107,8 +108,9 @@ export function PlayerModal({
   const [jikanStreaming, setJikanStreaming] = useState<any[]>([]);
   const [jikanAnime, setJikanAnime] = useState<any>(null);
   const [malId, setMalId] = useState<number | null>(item?.mal_id || null);
+  const [anilistId, setAnilistId] = useState<number | null>(null);
   const [fallbackLayer, setFallbackLayer] = useState<'primary' | 'official' | 'trailer' | 'error'>('primary');
-  const [activeSource, setActiveSource] = useState(() => (isAnimation ? 'vidsrc.cc' : 'vidlink.pro'));
+  const [activeSource, setActiveSource] = useState('vidlink.pro');
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [showSlowHint, setShowSlowHint] = useState(false);
   const [isReporting, setIsReporting] = useState(false);
@@ -159,11 +161,6 @@ export function PlayerModal({
   // Reset per-title state whenever item or mediaType changes
   useEffect(() => {
     if (!item) return;
-    const isAnime = Boolean(
-      item.mal_id ||
-      (item.genres?.some((g: any) => g.id === 16) &&
-        (item.original_language === 'ja' || item.origin_country?.includes('JP')))
-    );
     setSeasonNum(initialSeason);
     setEpisodeNum(initialEpisode);
     setSeasons([]);
@@ -172,8 +169,9 @@ export function PlayerModal({
     setJikanStreaming([]);
     setJikanAnime(null);
     setMalId(item.mal_id || null);
+    setAnilistId(null);
     setFallbackLayer('primary');
-    setActiveSource(isAnime ? 'vidsrc.cc' : 'vidlink.pro');
+    setActiveSource('vidlink.pro');
     setUserLiked(false);
     setUserDisliked(false);
     setInWatchlist(false);
@@ -191,6 +189,7 @@ export function PlayerModal({
   }, [item?.id, mediaType, initialSeason, initialEpisode]);
 
   const releaseInfo = getReleaseStatus(item || jikanAnime);
+  const isRecentTheatrical = mediaType === 'movie' && isRecentTheatricalRelease(item);
   const trailerKey = getYoutubeTrailerKey(item, jikanAnime);
   const activeEpisode =
     mediaType === 'tv' ? episodes.find((ep: any) => ep.episode_number === episodeNum) : null;
@@ -786,6 +785,15 @@ export function PlayerModal({
         }
       }
 
+      if (isAnimation) {
+        const title = item.title || item.name;
+        jikan.findAnilistId(resolvedMalId, title).then((resolvedAniId) => {
+          if (!cancelledRef.current && resolvedAniId) {
+            setAnilistId(resolvedAniId);
+          }
+        });
+      }
+
       if (isAnimation && resolvedMalId) {
         try {
           const [details, stream] = await Promise.all([
@@ -846,6 +854,9 @@ export function PlayerModal({
     season: seasonNum,
     episode: episodeNum,
     startAtSeconds: initialSeekTime,
+    isAnime: isAnimation,
+    malId,
+    anilistId,
   });
 
   const handleLike = async () => {
@@ -1335,13 +1346,24 @@ export function PlayerModal({
                               type="button"
                               onClick={() => {
                                 const next = getNextServer();
+                                setInitialSeekTime(currentTimeRef.current);
                                 setActiveSource(next.id);
                                 setFallbackLayer('primary');
                               }}
-                              className="bg-surface-elevated border border-white/15 hover:border-accent text-white px-4 min-h-[38px] rounded-full text-xs font-semibold cursor-pointer transition-colors"
+                              className="bg-surface-elevated border border-white/15 hover:border-accent text-white px-4 min-h-[40px] rounded-full text-xs font-semibold cursor-pointer transition-colors"
                             >
-                              Taking too long? Switch to {getNextServer().label}
+                              Switch to {getNextServer().label} ({getNextServer().badge})
                             </button>
+                            {trailerKey && (
+                              <button
+                                type="button"
+                                onClick={() => setFallbackLayer('trailer')}
+                                className="bg-accent/90 hover:bg-accent text-white px-4 min-h-[40px] rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                <Youtube className="w-3.5 h-3.5" />
+                                <span>Watch Trailer</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1471,13 +1493,35 @@ export function PlayerModal({
                     <p className="text-text-secondary text-xs sm:text-sm mb-5 max-w-md">
                       Switch to Server 2, 3, or 4 below, or retry the primary source.
                     </p>
-                    <button
-                      type="button"
-                      className="bg-white/10 hover:bg-white/15 text-white px-6 min-h-[44px] rounded-full text-sm font-bold flex items-center gap-2 cursor-pointer"
-                      onClick={() => setFallbackLayer('primary')}
-                    >
-                      <RefreshCw className="w-4 h-4" /> Retry Primary Source
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        className="bg-accent hover:opacity-95 text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                        onClick={() => {
+                          const next = getNextServer();
+                          setActiveSource(next.id);
+                          setFallbackLayer('primary');
+                        }}
+                      >
+                        <Server className="w-4 h-4" /> Try {getNextServer().label}
+                      </button>
+                      {trailerKey && (
+                        <button
+                          type="button"
+                          className="bg-white/10 hover:bg-white/15 text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                          onClick={() => setFallbackLayer('trailer')}
+                        >
+                          <Youtube className="w-4 h-4" /> Watch Trailer
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="bg-white/10 hover:bg-white/15 text-white px-5 min-h-[44px] rounded-full text-xs sm:text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                        onClick={() => setFallbackLayer('primary')}
+                      >
+                        <RefreshCw className="w-4 h-4" /> Retry
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1741,6 +1785,47 @@ export function PlayerModal({
 
             {/* Info Section */}
             <div className="p-4 sm:p-6 md:px-8">
+              {isRecentTheatrical && fallbackLayer === 'primary' && !isBlockedFromPlayback && (
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 mb-4 border-b border-white/[0.08] text-xs">
+                  <div className="text-text-secondary leading-snug">
+                    <span className="text-white/90 font-medium">Recent theatrical release</span>
+                    {releaseInfo.formattedDate && (
+                      <>
+                        <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                        <span className="tabular-nums">{releaseInfo.formattedDate}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="mx-1.5 text-white/30">·</span>
+                    <span>Digital streams may still be indexing</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = getNextServer();
+                        setInitialSeekTime(currentTimeRef.current);
+                        setActiveSource(next.id);
+                        setFallbackLayer('primary');
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-white/[0.06] hover:bg-white/10 text-white font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-accent shrink-0" />
+                      <span>Try {getNextServer().label}</span>
+                    </button>
+                    {trailerKey && (
+                      <button
+                        type="button"
+                        onClick={() => setFallbackLayer('trailer')}
+                        className="min-h-[36px] px-3 rounded-lg bg-accent/15 hover:bg-accent/25 text-accent font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Youtube className="w-3.5 h-3.5 shrink-0" />
+                        <span>Watch Trailer</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Streamlined Stats & Quick Actions in a single, non-wrapping row */}
               <div className="flex items-center justify-between gap-1.5 sm:gap-4 pb-3.5 mb-5 border-b border-white/10 overflow-x-auto no-scrollbar">
                 {/* Stats (Views, Rating & Comments - Vertically Stacked to save space) */}
