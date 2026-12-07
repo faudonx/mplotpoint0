@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from './lib/firebase';
+import { onAuthStateChanged, getRedirectResult } from 'firebase/auth';
+import { auth, ensureGoogleUserProfile } from './lib/firebase';
 import { tmdb } from './lib/tmdb';
 
 import { Header } from './components/Header';
@@ -63,10 +63,35 @@ export default function App() {
   });
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+    let cancelled = false;
+    getRedirectResult(auth)
+      .then(async (result) => {
+        if (!result?.user || cancelled) return;
+        await ensureGoogleUserProfile(result.user);
+        setToasts((prev) => [
+          ...prev.slice(-2),
+          { id: Date.now(), message: 'Signed in with Google', type: 'success' },
+        ]);
+      })
+      .catch((error: any) => {
+        if (cancelled) return;
+        const msg =
+          error?.code === 'auth/unauthorized-domain'
+            ? `Domain "${window.location.hostname}" is not authorized in Firebase Auth settings.`
+            : error?.message || 'Google Sign-In redirect failed.';
+        setToasts((prev) => [...prev.slice(-2), { id: Date.now(), message: msg, type: 'error' }]);
+      });
+
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
+      if (currentUser && currentUser.providerData.some((p) => p.providerId === 'google.com')) {
+        await ensureGoogleUserProfile(currentUser);
+      }
     });
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   const hasOpenModal =

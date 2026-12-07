@@ -1,13 +1,19 @@
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { X, LogIn, UserPlus, AlertCircle } from 'lucide-react';
-import { auth, db, googleProvider } from '../lib/firebase';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
-import { doc, setDoc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { auth, db, googleProvider, ensureGoogleUserProfile } from '../lib/firebase';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signInWithRedirect,
+} from 'firebase/auth';
+import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
 
 export function AuthModal({ isOpen, onClose, onNotify }: any) {
   const [isLogin, setIsLogin] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isPopupBlocked, setIsPopupBlocked] = useState(false);
   const swipeRef = useRef<HTMLDivElement>(null);
 
   // Form states
@@ -21,6 +27,7 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setIsPopupBlocked(false);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -47,47 +54,46 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
     return null;
   };
 
-  const generateUniqueNickname = async (baseName: string) => {
-    const cleanBase = baseName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'user';
-    let nickname = cleanBase;
-    let counter = 1;
-    while (!(await isNicknameAvailable(nickname))) {
-      nickname = `${cleanBase}${counter}`;
-      counter++;
-    }
-    return nickname;
-  };
-
   const handleGoogleSignIn = async () => {
     setErrorMsg('');
+    setIsPopupBlocked(false);
     setLoading(true);
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      const user = result.user;
-      const userDocRef = doc(db, 'users', user.uid);
-      const userDoc = await getDoc(userDocRef);
-
-      if (!userDoc.exists()) {
-        const displayName = user.displayName || user.email?.split('@')[0] || 'User';
-        const firstName = displayName.split(' ')[0] || '';
-        const nickname = await generateUniqueNickname(firstName || user.email?.split('@')[0] || 'user');
-
-        await setDoc(userDocRef, {
-          fullName: displayName,
-          nickname,
-          email: user.email,
-          photoURL: user.photoURL || null,
-          provider: 'google',
-          createdAt: new Date().toISOString(),
-        });
-      }
+      await ensureGoogleUserProfile(result.user);
       onNotify?.('Signed in with Google', 'success');
       onClose();
     } catch (error: any) {
-      if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
+      if (error.code === 'auth/popup-blocked') {
+        setIsPopupBlocked(true);
+        setErrorMsg(
+          'Pop-up blocked by your browser. Tap "Always show" in your browser bar, or use "Sign In with Redirect" below.'
+        );
+      } else if (error.code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `Domain "${window.location.hostname}" is not authorized in Firebase Console (Authentication → Settings → Authorized domains).`
+        );
+      } else if (error.code !== 'auth/popup-closed-by-user' && error.code !== 'auth/cancelled-popup-request') {
         setErrorMsg(error.message || 'Google Sign-In failed. Please try again.');
       }
     } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleRedirect = async () => {
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (error: any) {
+      if (error.code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `Domain "${window.location.hostname}" is not authorized in Firebase Console (Authentication → Settings → Authorized domains).`
+        );
+      } else {
+        setErrorMsg(error.message || 'Redirect failed. Please check browser permissions.');
+      }
       setLoading(false);
     }
   };
@@ -221,6 +227,17 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
               Continue with Google
             </button>
 
+            {isPopupBlocked && (
+              <button
+                type="button"
+                className="w-full p-3 bg-accent text-white rounded-xl font-semibold text-sm cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-2 mb-4 hover:opacity-95"
+                onClick={handleGoogleRedirect}
+                disabled={loading}
+              >
+                Sign In with Redirect (Full Page)
+              </button>
+            )}
+
             <div className="flex items-center my-5 text-text-secondary text-xs before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
               <span className="px-3">or</span>
             </div>
@@ -287,6 +304,17 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
               </svg>
               Sign up with Google
             </button>
+
+            {isPopupBlocked && (
+              <button
+                type="button"
+                className="w-full p-3 bg-accent text-white rounded-xl font-semibold text-sm cursor-pointer transition-opacity duration-150 flex items-center justify-center gap-2 mb-4 hover:opacity-95"
+                onClick={handleGoogleRedirect}
+                disabled={loading}
+              >
+                Sign up with Redirect (Full Page)
+              </button>
+            )}
 
             <div className="flex items-center my-5 text-text-secondary text-xs before:content-[''] before:flex-1 before:h-px before:bg-white/10 after:content-[''] after:flex-1 after:h-px after:bg-white/10">
               <span className="px-3">or</span>
