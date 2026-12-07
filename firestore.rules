@@ -1,0 +1,193 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHandle(handle) {
+      return handle is string && handle.size() >= 1 && handle.size() <= 40 && handle.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidOptionalPhotoUrl(val) {
+      return val == null || (val is string && val.size() <= 500);
+    }
+
+    function isValidMediaType(val) {
+      return val is string && val.size() <= 10 && (val == 'movie' || val == 'tv');
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['fullName', 'nickname', 'email', 'provider', 'createdAt']) &&
+        data.keys().hasOnly(['fullName', 'nickname', 'email', 'photoURL', 'provider', 'createdAt']) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+        data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 &&
+        data.nickname.matches('^[a-zA-Z0-9_.\\-]+$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('photoURL' in data) || isValidOptionalPhotoUrl(data.photoURL)) &&
+        data.provider is string && data.provider.size() <= 20 &&
+        (data.provider == 'google' || data.provider == 'email') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNicknameReservation(data) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        data.uid is string && data.uid == request.auth.uid && isValidId(data.uid) &&
+        data.createdAt == request.time;
+    }
+
+    function isValidLike(data) {
+      return data.keys().hasAll(['userId', 'movieId', 'mediaType', 'timestamp']) &&
+        data.keys().hasOnly(['userId', 'movieId', 'mediaType', 'timestamp']) &&
+        data.userId is string && data.userId == request.auth.uid && isValidId(data.userId) &&
+        data.movieId is number && data.movieId > 0 &&
+        isValidMediaType(data.mediaType) &&
+        data.timestamp == request.time;
+    }
+
+    function isValidWatchlistItem(data) {
+      return data.keys().hasAll(['userId', 'movieId', 'mediaType', 'addedAt']) &&
+        data.keys().hasOnly(['userId', 'movieId', 'mediaType', 'addedAt']) &&
+        data.userId is string && data.userId == request.auth.uid && isValidId(data.userId) &&
+        data.movieId is number && data.movieId > 0 &&
+        isValidMediaType(data.mediaType) &&
+        data.addedAt == request.time;
+    }
+
+    function isValidWatchProgress(data) {
+      return data.keys().hasAll(['userId', 'movieId', 'mediaType', 'timestamp', 'duration', 'lastUpdated']) &&
+        data.keys().hasOnly(['userId', 'movieId', 'mediaType', 'season', 'episode', 'timestamp', 'duration', 'lastUpdated']) &&
+        data.userId is string && data.userId == request.auth.uid && isValidId(data.userId) &&
+        data.movieId is number && data.movieId > 0 &&
+        isValidMediaType(data.mediaType) &&
+        (!('season' in data) || data.season == null || (data.season is number && data.season >= 0)) &&
+        (!('episode' in data) || data.episode == null || (data.episode is number && data.episode >= 0)) &&
+        data.timestamp is number && data.timestamp >= 0 &&
+        data.duration is number && data.duration >= 0 &&
+        data.lastUpdated == request.time;
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll(['userId', 'movieId', 'mediaType', 'text', 'nickname', 'timestamp', 'likes']) &&
+        data.keys().hasOnly(['userId', 'movieId', 'mediaType', 'text', 'nickname', 'photoURL', 'timestamp', 'likes']) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.movieId is number && data.movieId > 0 &&
+        isValidMediaType(data.mediaType) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 60 &&
+        (!('photoURL' in data) || isValidOptionalPhotoUrl(data.photoURL)) &&
+        data.timestamp is timestamp &&
+        data.likes is number && data.likes >= 0;
+    }
+
+    // Users: strict PII isolation (owner only, no listing)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().provider == existing().provider &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'nickname', 'email', 'photoURL']);
+      allow delete: if false;
+    }
+
+    // Public non-PII username reservations
+    match /nicknames/{nickname} {
+      allow get: if isValidHandle(nickname);
+      allow list: if false;
+      allow create: if isValidHandle(nickname) && isSignedIn() &&
+        isValidNicknameReservation(incoming());
+      allow update: if false;
+      allow delete: if isValidHandle(nickname) && isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    // Likes: signed-in users can read/list title likes and manage their own likes
+    match /likes/{likeId} {
+      allow get: if isValidId(likeId) && isSignedIn();
+      allow list: if isSignedIn() && existing().movieId is number && isValidMediaType(existing().mediaType);
+      allow create: if isValidId(likeId) && isSignedIn() && isValidLike(incoming());
+      allow update: if false;
+      allow delete: if isValidId(likeId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // Watchlist: strictly owner-only read, list, create, delete
+    match /watchlist/{watchlistId} {
+      allow get: if isValidId(watchlistId) && isSignedIn() && (
+        (resource == null && watchlistId.split('_')[0] == request.auth.uid) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(watchlistId) && isSignedIn() && isValidWatchlistItem(incoming());
+      allow update: if false;
+      allow delete: if isValidId(watchlistId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // Watch progress: strictly owner-only read, list, create, update, delete
+    match /watchProgress/{progressId} {
+      allow get: if isValidId(progressId) && isSignedIn() && (
+        (resource == null && progressId.split('_')[0] == request.auth.uid) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(progressId) && isSignedIn() && isValidWatchProgress(incoming());
+      allow update: if isValidId(progressId) && isSignedIn() &&
+        existing().userId == request.auth.uid &&
+        isValidWatchProgress(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().movieId == existing().movieId &&
+        incoming().mediaType == existing().mediaType &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['season', 'episode', 'timestamp', 'duration', 'lastUpdated']);
+      allow delete: if isValidId(progressId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    // Comments: signed-in users can read/list, create own comments, and increment likes
+    match /comments/{commentId} {
+      allow get: if isValidId(commentId) && isSignedIn();
+      allow list: if isSignedIn() && existing().movieId is number && isValidMediaType(existing().mediaType);
+      allow create: if isValidId(commentId) && isSignedIn() &&
+        isValidComment(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().timestamp == request.time &&
+        incoming().likes == 0;
+      allow update: if isValidId(commentId) && isSignedIn() &&
+        isValidComment(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().movieId == existing().movieId &&
+        incoming().mediaType == existing().mediaType &&
+        incoming().timestamp == existing().timestamp && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['likes']) &&
+            incoming().likes == existing().likes + 1) ||
+          (existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['text']))
+        );
+      allow delete: if isValidId(commentId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+  }
+}

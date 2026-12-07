@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Search, ChevronDown, List, LogOut, Film, Tv, Menu, X as CloseIcon } from 'lucide-react';
-import { auth, db } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { tmdb, getTmdbImageUrl } from '../lib/tmdb';
@@ -59,7 +59,7 @@ export function Header({
           setUserData(userDoc.data());
         }
       } catch (e) {
-        console.warn('Could not fetch user data', e);
+        handleFirestoreError(e, OperationType.GET, `users/${user.uid}`);
       }
     };
     fetchUserData();

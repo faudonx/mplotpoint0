@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { X, List, Star, Loader2, AlertTriangle } from 'lucide-react';
-import { auth, db } from '../lib/firebase';
-import { collection, query, where, getDocs, deleteDoc, doc } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { collection, query, where, getDocs, deleteDoc, doc, limit } from 'firebase/firestore';
 import { tmdb, getTmdbImageUrl, getReleaseStatus } from '../lib/tmdb';
 import { MediaPoster } from './MediaPoster';
 
@@ -16,7 +16,7 @@ export function WatchlistModal({ isOpen, onClose, onOpenDetail, onShowConfirm, o
     setError(false);
     try {
       const uid = auth.currentUser.uid;
-      const q = query(collection(db, 'watchlist'), where('userId', '==', uid));
+      const q = query(collection(db, 'watchlist'), where('userId', '==', uid), limit(100));
       const snap = await getDocs(q);
 
       if (snap.empty) {
@@ -38,8 +38,8 @@ export function WatchlistModal({ isOpen, onClose, onOpenDetail, onShowConfirm, o
       const results = await Promise.all(promises);
       setItems(results.filter(Boolean));
     } catch (e) {
-      console.error(e);
       setError(true);
+      handleFirestoreError(e, OperationType.LIST, 'watchlist');
     } finally {
       setLoading(false);
     }
@@ -72,8 +72,8 @@ export function WatchlistModal({ isOpen, onClose, onOpenDetail, onShowConfirm, o
           setItems((prev) => prev.filter((item) => item.docId !== docId));
           onNotify?.(`Removed "${title}" from watchlist`, 'info');
         } catch (err) {
-          console.error('Error removing from watchlist:', err);
           onNotify?.('Failed to remove from watchlist', 'error');
+          handleFirestoreError(err, OperationType.DELETE, `watchlist/${docId}`);
         }
       }
     );

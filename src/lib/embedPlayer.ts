@@ -23,6 +23,14 @@ export const STREAM_SERVERS: StreamServer[] = [
   { id: '2embed.cc', label: 'Backup', badge: 'Ads', supportsTelemetry: false },
 ];
 
+export const ANIME_STREAM_SERVERS: StreamServer[] = [
+  { id: 'vidsrc.cc', label: 'Server 1', badge: 'Anime Fast (Sub/Dub)', supportsTelemetry: false },
+  { id: 'multiembed.mov', label: 'Server 2', badge: 'Kwik/Gogo Mirror', supportsTelemetry: false },
+  { id: 'embed.su', label: 'Server 3', badge: 'Anime HD', supportsTelemetry: false },
+  { id: 'vidlink.pro', label: 'Server 4', badge: 'VidLink Pro', supportsTelemetry: true },
+  { id: 'smashystream.com', label: 'Server 5', badge: 'Smashy Backup', supportsTelemetry: false },
+];
+
 export const QUALITY_PRESET_OPTIONS: {
   value: QualityPreset;
   label: string;
@@ -32,7 +40,6 @@ export const QUALITY_PRESET_OPTIONS: {
   { value: 'high', label: 'High', badge: 'HD' },
   { value: 'saver', label: 'Saver', badge: 'Low Data' },
 ];
-
 
 const TRUSTED_EMBED_ORIGINS = new Set([
   'https://vidlink.pro',
@@ -47,6 +54,16 @@ const TRUSTED_EMBED_ORIGINS = new Set([
   'https://www.viduki.net',
   'https://2embed.cc',
   'https://www.2embed.cc',
+  'https://vidsrc.cc',
+  'https://www.vidsrc.cc',
+  'https://vidsrc.xyz',
+  'https://www.vidsrc.xyz',
+  'https://multiembed.mov',
+  'https://www.multiembed.mov',
+  'https://embed.su',
+  'https://www.embed.su',
+  'https://player.smashystream.com',
+  'https://embed.smashystream.com',
 ]);
 
 export function normalizeQualityPreset(raw: string | null | undefined): QualityPreset {
@@ -78,6 +95,38 @@ export function buildEmbedUrl({
   startAtSeconds?: number;
 }): string {
   const seek = startAtSeconds > 10 ? Math.floor(startAtSeconds) : 0;
+
+  if (source === 'vidsrc.cc') {
+    const base =
+      mediaType === 'movie'
+        ? `https://vidsrc.cc/v2/embed/movie/${tmdbId}`
+        : `https://vidsrc.cc/v2/embed/tv/${tmdbId}/${season}/${episode}`;
+    return seek > 0 ? `${base}?t=${seek}` : base;
+  }
+
+  if (source === 'multiembed.mov') {
+    const base =
+      mediaType === 'movie'
+        ? `https://multiembed.mov/?video_id=${tmdbId}&tmdb=1`
+        : `https://multiembed.mov/?video_id=${tmdbId}&tmdb=1&s=${season}&e=${episode}`;
+    return seek > 0 ? `${base}&t=${seek}` : base;
+  }
+
+  if (source === 'embed.su') {
+    const base =
+      mediaType === 'movie'
+        ? `https://embed.su/embed/movie/${tmdbId}`
+        : `https://embed.su/embed/tv/${tmdbId}/${season}/${episode}`;
+    return seek > 0 ? `${base}?t=${seek}` : base;
+  }
+
+  if (source === 'smashystream.com') {
+    const base =
+      mediaType === 'movie'
+        ? `https://player.smashystream.com/playere.php?tmdb=${tmdbId}`
+        : `https://player.smashystream.com/playere.php?tmdb=${tmdbId}&season=${season}&episode=${episode}`;
+    return seek > 0 ? `${base}&t=${seek}` : base;
+  }
 
   if (source === 'vidfast.vc') {
     const base =

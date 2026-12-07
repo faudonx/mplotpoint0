@@ -2,8 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { X, Star, Heart, Plus, Play, Check, ExternalLink, Clock, PlayCircle, Share2 } from 'lucide-react';
 import { tmdb, getTmdbImageUrl, getReleaseStatus, getYoutubeTrailerKey } from '../lib/tmdb';
 import { jikan } from '../lib/jikan';
-import { auth, db } from '../lib/firebase';
-import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { doc, getDoc, setDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { MediaPoster } from './MediaPoster';
 import { buildShareUrl } from '../lib/watchHistory';
 
@@ -89,13 +89,21 @@ export function DetailModal({
 
         if (auth.currentUser && !cancelled) {
           const uid = auth.currentUser.uid;
-          const [likeDoc, watchlistDoc] = await Promise.all([
-            getDoc(doc(db, 'likes', `${uid}_${mediaType}_${movieId}`)),
-            getDoc(doc(db, 'watchlist', `${uid}_${mediaType}_${movieId}`)),
-          ]);
-          if (!cancelled) {
-            setUserLiked(likeDoc.exists());
-            setInWatchlist(watchlistDoc.exists());
+          try {
+            const [likeDoc, watchlistDoc] = await Promise.all([
+              getDoc(doc(db, 'likes', `${uid}_${mediaType}_${movieId}`)),
+              getDoc(doc(db, 'watchlist', `${uid}_${mediaType}_${movieId}`)),
+            ]);
+            if (!cancelled) {
+              setUserLiked(likeDoc.exists());
+              setInWatchlist(watchlistDoc.exists());
+            }
+          } catch (fsErr) {
+            handleFirestoreError(
+              fsErr,
+              OperationType.GET,
+              `likes/${uid}_${mediaType}_${movieId}`
+            );
           }
         }
       } catch (e) {
@@ -119,6 +127,7 @@ export function DetailModal({
       return;
     }
     const uid = auth.currentUser.uid;
+    const likePath = `likes/${uid}_${mediaType}_${movieId}`;
     const likeRef = doc(db, 'likes', `${uid}_${mediaType}_${movieId}`);
 
     try {
@@ -127,12 +136,13 @@ export function DetailModal({
         setUserLiked(false);
         onNotify?.('Removed from liked titles', 'info');
       } else {
-        await setDoc(likeRef, { userId: uid, movieId, mediaType, timestamp: new Date() });
+        await setDoc(likeRef, { userId: uid, movieId, mediaType, timestamp: serverTimestamp() });
         setUserLiked(true);
         onNotify?.('Added to liked titles', 'success');
       }
-    } catch {
+    } catch (err) {
       onNotify?.('Could not update like status', 'error');
+      handleFirestoreError(err, userLiked ? OperationType.DELETE : OperationType.CREATE, likePath);
     }
   };
 
@@ -142,6 +152,7 @@ export function DetailModal({
       return;
     }
     const uid = auth.currentUser.uid;
+    const watchlistPath = `watchlist/${uid}_${mediaType}_${movieId}`;
     const watchlistRef = doc(db, 'watchlist', `${uid}_${mediaType}_${movieId}`);
     const title = item?.title || item?.name || jikanData?.title || 'this title';
 
@@ -155,18 +166,20 @@ export function DetailModal({
             await deleteDoc(watchlistRef);
             setInWatchlist(false);
             onNotify?.('Removed from watchlist', 'info');
-          } catch {
+          } catch (err) {
             onNotify?.('Failed to update watchlist', 'error');
+            handleFirestoreError(err, OperationType.DELETE, watchlistPath);
           }
         }
       );
     } else {
       try {
-        await setDoc(watchlistRef, { userId: uid, movieId, mediaType, addedAt: new Date() });
+        await setDoc(watchlistRef, { userId: uid, movieId, mediaType, addedAt: serverTimestamp() });
         setInWatchlist(true);
         onNotify?.('Added to your watchlist', 'success');
-      } catch {
+      } catch (err) {
         onNotify?.('Failed to add to watchlist', 'error');
+        handleFirestoreError(err, OperationType.CREATE, watchlistPath);
       }
     }
   };

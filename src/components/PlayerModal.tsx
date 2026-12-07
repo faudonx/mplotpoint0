@@ -41,7 +41,7 @@ import {
   getYoutubeTrailerKey,
 } from '../lib/tmdb';
 import { jikan } from '../lib/jikan';
-import { auth, db } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   doc,
   getDoc,
@@ -55,12 +55,14 @@ import {
   updateDoc,
   increment,
   limit,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { MediaPoster } from './MediaPoster';
 import { StylizedSelect } from './StylizedSelect';
 import { upsertWatchHistory, buildShareUrl } from '../lib/watchHistory';
 import {
   STREAM_SERVERS,
+  ANIME_STREAM_SERVERS,
   QUALITY_PRESET_OPTIONS,
   normalizeQualityPreset,
   getQualityPresetLabel,
@@ -90,6 +92,13 @@ export function PlayerModal({
   onShowConfirm,
   onNotify,
 }: any) {
+  const isAnimation = Boolean(
+    item?.mal_id ||
+    (item?.genres?.some((g: any) => g.id === 16) &&
+      (item?.original_language === 'ja' || item?.origin_country?.includes('JP')))
+  );
+  const currentServers = isAnimation ? ANIME_STREAM_SERVERS : STREAM_SERVERS;
+
   const [seasonNum, setSeasonNum] = useState(initialSeason);
   const [episodeNum, setEpisodeNum] = useState(initialEpisode);
   const [seasons, setSeasons] = useState<any[]>([]);
@@ -99,7 +108,7 @@ export function PlayerModal({
   const [jikanAnime, setJikanAnime] = useState<any>(null);
   const [malId, setMalId] = useState<number | null>(item?.mal_id || null);
   const [fallbackLayer, setFallbackLayer] = useState<'primary' | 'official' | 'trailer' | 'error'>('primary');
-  const [activeSource, setActiveSource] = useState('vidlink.pro');
+  const [activeSource, setActiveSource] = useState(() => (isAnimation ? 'vidsrc.cc' : 'vidlink.pro'));
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [showSlowHint, setShowSlowHint] = useState(false);
   const [isReporting, setIsReporting] = useState(false);
@@ -150,6 +159,11 @@ export function PlayerModal({
   // Reset per-title state whenever item or mediaType changes
   useEffect(() => {
     if (!item) return;
+    const isAnime = Boolean(
+      item.mal_id ||
+      (item.genres?.some((g: any) => g.id === 16) &&
+        (item.original_language === 'ja' || item.origin_country?.includes('JP')))
+    );
     setSeasonNum(initialSeason);
     setEpisodeNum(initialEpisode);
     setSeasons([]);
@@ -159,6 +173,7 @@ export function PlayerModal({
     setJikanAnime(null);
     setMalId(item.mal_id || null);
     setFallbackLayer('primary');
+    setActiveSource(isAnime ? 'vidsrc.cc' : 'vidlink.pro');
     setUserLiked(false);
     setUserDisliked(false);
     setInWatchlist(false);
@@ -353,7 +368,7 @@ export function PlayerModal({
           season: mediaType === 'tv' ? targetSeason : null,
           episode: mediaType === 'tv' ? targetEpisode : null,
           timestamp: elapsed,
-          lastUpdated: new Date(),
+          lastUpdated: serverTimestamp(),
           duration,
         },
         { merge: true }
@@ -365,7 +380,7 @@ export function PlayerModal({
         [key]: { timestamp: elapsed, duration },
       }));
     } catch (e) {
-      console.error('Error saving progress to DB:', e);
+      handleFirestoreError(e, OperationType.WRITE, `watchProgress/${progressKey}`);
     }
   };
 
@@ -428,7 +443,8 @@ export function PlayerModal({
         const q = query(
           collection(db, 'watchProgress'),
           where('userId', '==', uid),
-          where('movieId', '==', item.id)
+          where('movieId', '==', item.id),
+          limit(50)
         );
         const snap = await getDocs(q);
         const progress: Record<string, any> = {};
@@ -451,7 +467,7 @@ export function PlayerModal({
           currentTimeRef.current = savedTime;
         }
       } catch (e) {
-        console.error('Error loading watch progress:', e);
+        handleFirestoreError(e, OperationType.LIST, 'watchProgress');
       }
     };
 
@@ -679,12 +695,8 @@ export function PlayerModal({
       );
       if (!cancelledRef?.current) setComments(loadedComments);
     } catch (e: any) {
-      if (e?.code === 'permission-denied') {
-        console.warn('Comments read skipped due to Firestore permissions');
-      } else {
-        console.warn('Failed to load comments', e);
-      }
       if (!cancelledRef?.current) setComments([]);
+      handleFirestoreError(e, OperationType.LIST, 'comments');
     }
   };
 
@@ -715,11 +727,6 @@ export function PlayerModal({
     const cancelledRef = { current: false };
 
     const loadData = async () => {
-      const isAnimation =
-        Boolean(item.mal_id) ||
-        (item.genres?.some((g: any) => g.id === 16) &&
-          (item.original_language === 'ja' || item.origin_country?.includes('JP')));
-
       let resolvedMalId: number | null = item.mal_id || null;
 
       if (auth.currentUser) {
@@ -736,7 +743,7 @@ export function PlayerModal({
             setInWatchlist(watchlistDoc.exists());
           }
         } catch (e) {
-          console.warn('Error fetching user interaction state', e);
+          handleFirestoreError(e, OperationType.GET, `users/${uid}`);
         }
       }
 
@@ -746,12 +753,13 @@ export function PlayerModal({
           const likesQuery = query(
             collection(db, 'likes'),
             where('movieId', '==', item.id),
-            where('mediaType', '==', mediaType)
+            where('mediaType', '==', mediaType),
+            limit(200)
           );
           const likesSnap = await getDocs(likesQuery);
           if (!cancelledRef.current) setLikeCount(likesSnap.size);
         } catch (e) {
-          console.warn('Error loading likes count', e);
+          handleFirestoreError(e, OperationType.LIST, 'likes');
         }
       } else if (!cancelledRef.current) {
         setLikeCount(0);
@@ -826,8 +834,9 @@ export function PlayerModal({
   const isSignedIn = Boolean(user || auth.currentUser);
 
   const getNextServer = () => {
-    const idx = STREAM_SERVERS.findIndex((s) => s.id === activeSource);
-    return STREAM_SERVERS[(idx + 1) % STREAM_SERVERS.length];
+    const servers = isAnimation ? ANIME_STREAM_SERVERS : STREAM_SERVERS;
+    const idx = servers.findIndex((s) => s.id === activeSource);
+    return servers[(idx + 1) % servers.length];
   };
 
   const finalEmbedUrl = buildEmbedUrl({
@@ -845,6 +854,7 @@ export function PlayerModal({
       return;
     }
     const uid = auth.currentUser.uid;
+    const likePath = `likes/${uid}_${mediaType}_${item.id}`;
     const likeRef = doc(db, 'likes', `${uid}_${mediaType}_${item.id}`);
 
     try {
@@ -853,13 +863,14 @@ export function PlayerModal({
         setUserLiked(false);
         setLikeCount((c) => Math.max(0, c - 1));
       } else {
-        await setDoc(likeRef, { userId: uid, movieId: item.id, mediaType, timestamp: new Date() });
+        await setDoc(likeRef, { userId: uid, movieId: item.id, mediaType, timestamp: serverTimestamp() });
         setUserLiked(true);
         setUserDisliked(false);
         setLikeCount((c) => c + 1);
       }
-    } catch {
+    } catch (e) {
       onNotify?.('Could not update reaction', 'error');
+      handleFirestoreError(e, userLiked ? OperationType.DELETE : OperationType.CREATE, likePath);
     }
   };
 
@@ -871,12 +882,14 @@ export function PlayerModal({
     const nextDisliked = !userDisliked;
     setUserDisliked(nextDisliked);
     if (nextDisliked && userLiked) {
+      const uid = auth.currentUser.uid;
+      const likePath = `likes/${uid}_${mediaType}_${item.id}`;
       try {
-        await deleteDoc(doc(db, 'likes', `${auth.currentUser.uid}_${mediaType}_${item.id}`));
+        await deleteDoc(doc(db, 'likes', `${uid}_${mediaType}_${item.id}`));
         setUserLiked(false);
         setLikeCount((c) => Math.max(0, c - 1));
-      } catch {
-        // Ignore cleanup failure
+      } catch (e) {
+        handleFirestoreError(e, OperationType.DELETE, likePath);
       }
     }
     onNotify?.(nextDisliked ? 'Feedback noted' : 'Dislike removed', 'info');
@@ -912,6 +925,7 @@ export function PlayerModal({
       return;
     }
     const uid = auth.currentUser.uid;
+    const watchlistPath = `watchlist/${uid}_${mediaType}_${item.id}`;
     const watchlistRef = doc(db, 'watchlist', `${uid}_${mediaType}_${item.id}`);
 
     if (inWatchlist) {
@@ -924,18 +938,20 @@ export function PlayerModal({
             await deleteDoc(watchlistRef);
             setInWatchlist(false);
             onNotify?.('Removed from watchlist', 'info');
-          } catch {
+          } catch (e) {
             onNotify?.('Failed to remove from watchlist', 'error');
+            handleFirestoreError(e, OperationType.DELETE, watchlistPath);
           }
         }
       );
     } else {
       try {
-        await setDoc(watchlistRef, { userId: uid, movieId: item.id, mediaType, addedAt: new Date() });
+        await setDoc(watchlistRef, { userId: uid, movieId: item.id, mediaType, addedAt: serverTimestamp() });
         setInWatchlist(true);
         onNotify?.('Added to your watchlist', 'success');
-      } catch {
+      } catch (e) {
         onNotify?.('Failed to add to watchlist', 'error');
+        handleFirestoreError(e, OperationType.CREATE, watchlistPath);
       }
     }
   };
@@ -945,20 +961,21 @@ export function PlayerModal({
       onShowRestricted('Sign in to post comments and join the discussion.');
       return;
     }
-    if (!commentText.trim()) return;
+    const trimmedText = commentText.trim().slice(0, 1000);
+    if (!trimmedText) return;
 
     try {
-      const nickname = userData?.nickname || auth.currentUser.email?.split('@')[0] || 'User';
-      const photoURL = userData?.photoURL || null;
+      const nickname = (userData?.nickname || auth.currentUser.email?.split('@')[0] || 'User').slice(0, 60);
+      const photoURL = userData?.photoURL ? String(userData.photoURL).slice(0, 500) : null;
 
       await addDoc(collection(db, 'comments'), {
         userId: auth.currentUser.uid,
         movieId: item.id,
         mediaType,
-        text: commentText.trim(),
+        text: trimmedText,
         nickname,
         photoURL,
-        timestamp: new Date(),
+        timestamp: serverTimestamp(),
         likes: 0,
       });
 
@@ -966,8 +983,8 @@ export function PlayerModal({
       onNotify?.('Comment posted', 'success');
       loadComments();
     } catch (e) {
-      console.error(e);
       onNotify?.('Failed to post comment', 'error');
+      handleFirestoreError(e, OperationType.CREATE, 'comments');
     }
   };
 
@@ -976,12 +993,13 @@ export function PlayerModal({
       onShowRestricted('Sign in to like comments.');
       return;
     }
+    const commentPath = `comments/${commentId}`;
     try {
       const commentRef = doc(db, 'comments', commentId);
       await updateDoc(commentRef, { likes: increment(1) });
       loadComments();
     } catch (e) {
-      console.error(e);
+      handleFirestoreError(e, OperationType.UPDATE, commentPath);
     }
   };
 
@@ -1039,10 +1057,18 @@ export function PlayerModal({
                 <span>Back</span>
               </button>
 
-              <span className="text-xs sm:text-sm font-semibold text-text-secondary truncate">
-                {title}
-                {mediaType === 'tv' ? ` · S${seasonNum}E${episodeNum}` : ''}
-              </span>
+              <div className="flex items-center gap-2 truncate min-w-0">
+                <span className="text-xs sm:text-sm font-semibold text-text-secondary truncate">
+                  {title}
+                  {mediaType === 'tv' ? ` · S${seasonNum}E${episodeNum}` : ''}
+                </span>
+                {isAnimation && (
+                  <span className="hidden sm:inline-flex text-[11px] font-medium text-accent/90 shrink-0">
+                    <span aria-hidden="true" className="text-text-secondary/60 mr-1.5">·</span>
+                    Anime Engine
+                  </span>
+                )}
+              </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
                 <div ref={shortcutsRef} className="relative hidden lg:block">
@@ -1301,7 +1327,7 @@ export function PlayerModal({
                         <Loader2 className="w-8 h-8 text-accent animate-spin relative z-10" />
                         <span className="text-xs sm:text-sm text-text-secondary font-medium relative z-10">
                           Connecting to{' '}
-                          {STREAM_SERVERS.find((s) => s.id === activeSource)?.label || 'Server'}...
+                          {currentServers.find((s) => s.id === activeSource)?.label || 'Server'}...
                         </span>
                         {showSlowHint && (
                           <div className="pointer-events-auto relative z-10 flex flex-wrap items-center justify-center gap-2 mt-1">
@@ -1523,7 +1549,7 @@ export function PlayerModal({
                         >
                           <Server className="w-3.5 h-3.5 text-accent shrink-0" />
                           <span>
-                            {STREAM_SERVERS.find((s) => s.id === activeSource)?.label || 'Server 1'}
+                            {currentServers.find((s) => s.id === activeSource)?.label || 'Server 1'}
                           </span>
                           <ChevronDown
                             className={`w-3.5 h-3.5 text-white/75 transition-transform duration-150 ${
@@ -1536,13 +1562,16 @@ export function PlayerModal({
                           <div
                             role="listbox"
                             aria-label="Select stream server"
-                            className="absolute right-0 top-full mt-1.5 w-[204px] max-h-[65vh] overflow-y-auto bg-[#0c1420]/95 backdrop-blur-md border border-white/15 rounded-xl p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.85)] z-40 animate-slideDown"
+                            className="absolute right-0 top-full mt-1.5 w-[220px] max-h-[65vh] overflow-y-auto bg-[#0c1420]/95 backdrop-blur-md border border-white/15 rounded-xl p-1.5 shadow-[0_18px_44px_rgba(0,0,0,0.85)] z-40 animate-slideDown"
                           >
-                            <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary border-b border-white/[0.06] mb-1">
-                              Stream Servers
+                            <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-text-secondary border-b border-white/[0.06] mb-1 flex items-center justify-between">
+                              <span>{isAnimation ? 'Anime Servers' : 'Stream Servers'}</span>
+                              {isAnimation && (
+                                <span className="text-[9px] text-accent font-semibold tracking-normal lowercase">sub/dub</span>
+                              )}
                             </div>
                             <div className="flex flex-col gap-0.5">
-                              {STREAM_SERVERS.map((src) => {
+                              {currentServers.map((src) => {
                                 const isSelected = src.id === activeSource;
                                 return (
                                   <button

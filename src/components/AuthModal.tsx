@@ -1,13 +1,21 @@
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { X, LogIn, UserPlus, AlertCircle } from 'lucide-react';
-import { auth, db, googleProvider, ensureGoogleUserProfile } from '../lib/firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  ensureGoogleUserProfile,
+  isNicknameAvailable,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
 } from 'firebase/auth';
-import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 
 export function AuthModal({ isOpen, onClose, onNotify }: any) {
   const [isLogin, setIsLogin] = useState(true);
@@ -36,23 +44,6 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
-
-  const isNicknameAvailable = async (nickname: string) => {
-    try {
-      const q = query(collection(db, 'users'), where('nickname', '==', nickname));
-      const snap = await getDocs(q);
-      return snap.empty;
-    } catch {
-      return true;
-    }
-  };
-
-  const getUserByNickname = async (nickname: string) => {
-    const q = query(collection(db, 'users'), where('nickname', '==', nickname));
-    const snap = await getDocs(q);
-    if (!snap.empty) return { email: snap.docs[0].data().email };
-    return null;
-  };
 
   const handleGoogleSignIn = async () => {
     setErrorMsg('');
@@ -103,29 +94,16 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
     setErrorMsg('');
     const identifier = loginNickname.trim();
     if (!identifier || !loginPassword) {
-      setErrorMsg('Please enter both username/email and password.');
+      setErrorMsg('Please enter both email and password.');
+      return;
+    }
+    if (!identifier.includes('@')) {
+      setErrorMsg('Please enter your email address (or use Google Sign-In) to log in.');
       return;
     }
     setLoading(true);
     try {
-      let targetEmail = identifier;
-      if (!identifier.includes('@')) {
-        try {
-          const userData = await getUserByNickname(identifier);
-          if (!userData) {
-            setErrorMsg('Username not found. Try signing in with your email address.');
-            return;
-          }
-          targetEmail = userData.email;
-        } catch (lookupErr: any) {
-          if (lookupErr?.code === 'permission-denied') {
-            setErrorMsg('Please enter your email address (or use Google Sign-In) to log in.');
-            return;
-          }
-          throw lookupErr;
-        }
-      }
-      await signInWithEmailAndPassword(auth, targetEmail, loginPassword);
+      await signInWithEmailAndPassword(auth, identifier, loginPassword);
       onNotify?.('Welcome back!', 'success');
       onClose();
     } catch (err: any) {
@@ -138,25 +116,49 @@ export function AuthModal({ isOpen, onClose, onNotify }: any) {
   const handleRegister = async (e?: FormEvent) => {
     e?.preventDefault();
     setErrorMsg('');
-    if (!regFullName.trim() || !regNickname.trim() || !regEmail.trim() || regPassword.length < 6) {
+    const fullName = regFullName.trim();
+    const nickname = regNickname.trim();
+    const email = regEmail.trim();
+    if (!fullName || !nickname || !email || regPassword.length < 6) {
       setErrorMsg('All fields are required and password must be at least 6 characters.');
+      return;
+    }
+    if (nickname.length > 40 || !/^[a-zA-Z0-9_.-]+$/.test(nickname)) {
+      setErrorMsg(
+        'Username must be 1–40 characters using only letters, numbers, underscores, dots, or hyphens.'
+      );
       return;
     }
     setLoading(true);
     try {
-      if (!(await isNicknameAvailable(regNickname.trim()))) {
+      if (!(await isNicknameAvailable(nickname))) {
         setErrorMsg('That username is already taken.');
         return;
       }
-      const cred = await createUserWithEmailAndPassword(auth, regEmail.trim(), regPassword);
-      await setDoc(doc(db, 'users', cred.user.uid), {
-        fullName: regFullName.trim(),
-        nickname: regNickname.trim(),
-        email: regEmail.trim(),
-        photoURL: null,
-        provider: 'email',
-        createdAt: new Date().toISOString(),
-      });
+      const cred = await createUserWithEmailAndPassword(auth, email, regPassword);
+      const userPath = `users/${cred.user.uid}`;
+      try {
+        await setDoc(doc(db, 'users', cred.user.uid), {
+          fullName: fullName.slice(0, 120),
+          nickname: nickname.slice(0, 40),
+          email: email.slice(0, 160),
+          photoURL: null,
+          provider: 'email',
+          createdAt: serverTimestamp(),
+        });
+      } catch (fsErr) {
+        handleFirestoreError(fsErr, OperationType.CREATE, userPath);
+      }
+
+      try {
+        await setDoc(doc(db, 'nicknames', nickname.toLowerCase().slice(0, 40)), {
+          uid: cred.user.uid,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking username reservation
+      }
+
       onNotify?.('Account created successfully!', 'success');
       onClose();
     } catch (err: any) {

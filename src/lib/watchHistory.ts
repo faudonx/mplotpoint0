@@ -1,5 +1,5 @@
-import { collection, query, where, getDocs, deleteDoc } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { collection, query, where, getDocs, deleteDoc, limit } from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { tmdb } from './tmdb';
 
 export interface WatchHistoryItem {
@@ -104,12 +104,13 @@ export async function removeWatchHistoryItem(
       const q = query(
         collection(db, 'watchProgress'),
         where('userId', '==', uid),
-        where('movieId', '==', id)
+        where('movieId', '==', id),
+        limit(50)
       );
       const snap = await getDocs(q);
       await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
     } catch (e) {
-      console.warn('Could not delete remote watch progress:', e);
+      handleFirestoreError(e, OperationType.DELETE, 'watchProgress');
     }
   }
 }
@@ -121,7 +122,7 @@ export async function loadWatchHistory(uid?: string | null): Promise<WatchHistor
   }
 
   try {
-    const q = query(collection(db, 'watchProgress'), where('userId', '==', uid));
+    const q = query(collection(db, 'watchProgress'), where('userId', '==', uid), limit(50));
     const snap = await getDocs(q);
     if (snap.empty) return localItems;
 
@@ -203,8 +204,7 @@ export async function loadWatchHistory(uid?: string | null): Promise<WatchHistor
 
     return merged;
   } catch (e) {
-    console.warn('Could not load remote watch history:', e);
-    return localItems;
+    handleFirestoreError(e, OperationType.LIST, 'watchProgress');
   }
 }
 

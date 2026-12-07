@@ -1,0 +1,251 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII isolated to the account owner.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the user"
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_.-]+$",
+          "description": "Public username handle"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Account email address"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional avatar URL"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "email"],
+          "maxLength": 20,
+          "description": "Authentication provider"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["fullName", "nickname", "email", "provider", "createdAt"]
+    },
+    "NicknameReservation": {
+      "title": "NicknameReservation",
+      "description": "Non-PII username handle reservation for checking availability without querying user emails.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "User like reaction for a movie or TV series.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID"
+        },
+        "movieId": {
+          "type": "number",
+          "description": "TMDB or catalog numeric title ID"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "tv"],
+          "maxLength": 10,
+          "description": "Media format type"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp"
+        }
+      },
+      "required": ["userId", "movieId", "mediaType", "timestamp"]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "Title saved in a user's personal watchlist.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID"
+        },
+        "movieId": {
+          "type": "number",
+          "description": "TMDB or catalog numeric title ID"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "tv"],
+          "maxLength": 10,
+          "description": "Media format type"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when added"
+        }
+      },
+      "required": ["userId", "movieId", "mediaType", "addedAt"]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Playback resume checkpoint for movies and TV episodes.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID"
+        },
+        "movieId": {
+          "type": "number",
+          "description": "TMDB or catalog numeric title ID"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "tv"],
+          "maxLength": 10,
+          "description": "Media format type"
+        },
+        "season": {
+          "type": "number",
+          "description": "Season number for TV shows"
+        },
+        "episode": {
+          "type": "number",
+          "description": "Episode number for TV shows"
+        },
+        "timestamp": {
+          "type": "number",
+          "description": "Playback position in seconds"
+        },
+        "duration": {
+          "type": "number",
+          "description": "Total duration in seconds"
+        },
+        "lastUpdated": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["userId", "movieId", "mediaType", "timestamp", "duration", "lastUpdated"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "User comment on a movie or TV series.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Author user ID"
+        },
+        "movieId": {
+          "type": "number",
+          "description": "TMDB or catalog numeric title ID"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["movie", "tv"],
+          "maxLength": 10,
+          "description": "Media format type"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Comment body"
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Author display nickname"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional author avatar URL"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "likes": {
+          "type": "number",
+          "description": "Upvote counter"
+        }
+      },
+      "required": ["userId", "movieId", "mediaType", "text", "nickname", "timestamp", "likes"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated by owner UID"
+    },
+    "/nicknames/{nickname}": {
+      "schema": { "$ref": "#/entities/NicknameReservation" },
+      "description": "Public handle uniqueness index without PII"
+    },
+    "/likes/{likeId}": {
+      "schema": { "$ref": "#/entities/Like" },
+      "description": "User title likes keyed by uid_mediaType_movieId"
+    },
+    "/watchlist/{watchlistId}": {
+      "schema": { "$ref": "#/entities/WatchlistItem" },
+      "description": "User saved watchlist entries keyed by uid_mediaType_movieId"
+    },
+    "/watchProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "User playback progress checkpoints"
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Title comments posted by authenticated users"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, getRedirectResult } from 'firebase/auth';
 import { auth, ensureGoogleUserProfile } from './lib/firebase';
 import { tmdb } from './lib/tmdb';
@@ -10,6 +10,12 @@ import { ContinueWatchingRow } from './components/ContinueWatchingRow';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ToastBanner, type ToastItem } from './components/ToastBanner';
+import { AuthModal } from './components/AuthModal';
+import { DetailModal } from './components/DetailModal';
+import { PlayerModal } from './components/PlayerModal';
+import { ConfirmModal } from './components/ConfirmModal';
+import { RestrictedModal } from './components/RestrictedModal';
+import { WatchlistModal } from './components/WatchlistModal';
 import {
   buildShareUrl,
   parseShareParams,
@@ -17,13 +23,6 @@ import {
 } from './lib/watchHistory';
 
 import { Film, Tv, PlaySquare, Heart } from 'lucide-react';
-
-const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
-const DetailModal = lazy(() => import('./components/DetailModal').then((m) => ({ default: m.DetailModal })));
-const PlayerModal = lazy(() => import('./components/PlayerModal').then((m) => ({ default: m.PlayerModal })));
-const ConfirmModal = lazy(() => import('./components/ConfirmModal').then((m) => ({ default: m.ConfirmModal })));
-const RestrictedModal = lazy(() => import('./components/RestrictedModal').then((m) => ({ default: m.RestrictedModal })));
-const WatchlistModal = lazy(() => import('./components/WatchlistModal').then((m) => ({ default: m.WatchlistModal })));
 
 export default function App() {
   const [user, setUser] = useState<any>(null);
@@ -63,6 +62,14 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (import.meta.env.DEV && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        registrations.forEach((registration) => {
+          registration.unregister().catch(() => {});
+        });
+      });
+    }
+
     let cancelled = false;
     getRedirectResult(auth)
       .then(async (result) => {
@@ -359,14 +366,13 @@ export default function App() {
         </div>
       </footer>
 
-      <Suspense fallback={null}>
-        {isAuthOpen && (
-          <AuthModal
-            isOpen={isAuthOpen}
-            onClose={() => setIsAuthOpen(false)}
-            onNotify={handleNotify}
-          />
-        )}
+      {isAuthOpen && (
+        <AuthModal
+          isOpen={isAuthOpen}
+          onClose={() => setIsAuthOpen(false)}
+          onNotify={handleNotify}
+        />
+      )}
 
         {isDetailOpen && (
           <DetailModal
@@ -429,16 +435,15 @@ export default function App() {
           />
         )}
 
-        {isWatchlistOpen && (
-          <WatchlistModal
-            isOpen={isWatchlistOpen}
-            onClose={() => setIsWatchlistOpen(false)}
-            onOpenDetail={handleOpenDetail}
-            onShowConfirm={handleShowConfirm}
-            onNotify={handleNotify}
-          />
-        )}
-      </Suspense>
+      {isWatchlistOpen && (
+        <WatchlistModal
+          isOpen={isWatchlistOpen}
+          onClose={() => setIsWatchlistOpen(false)}
+          onOpenDetail={handleOpenDetail}
+          onShowConfirm={handleShowConfirm}
+          onNotify={handleNotify}
+        />
+      )}
 
       <OfflineIndicator />
       <ToastBanner toasts={toasts} onDismiss={handleDismissToast} />
