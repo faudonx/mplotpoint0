@@ -29,6 +29,7 @@ export function Header({
   const searchRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let ticking = false;
@@ -145,12 +146,26 @@ export function Header({
       if (userMenuRef.current && !userMenuRef.current.contains(target)) {
         setShowDropdown(false);
       }
-      if (mobileMenuRef.current && !mobileMenuRef.current.contains(target)) {
+      if (
+        mobileMenuRef.current &&
+        !mobileMenuRef.current.contains(target) &&
+        !mobileMenuButtonRef.current?.contains(target)
+      ) {
         setIsMenuOpen(false);
       }
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsMenuOpen(false);
+        setShowDropdown(false);
+      }
+    };
     document.addEventListener('pointerdown', handleClickOutside);
-    return () => document.removeEventListener('pointerdown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const handleLogout = () => {
@@ -257,7 +272,11 @@ export function Header({
                 : 'justify-center md:justify-start w-11 h-10 md:w-full md:px-4 md:py-1.5'
             }`}
             onClick={() => {
-              if (window.innerWidth < 768) setIsSearchExpanded(true);
+              if (window.innerWidth < 768) {
+                setIsMenuOpen(false);
+                setShowDropdown(false);
+                setIsSearchExpanded(true);
+              }
             }}
           >
             <Search className="text-text-secondary w-4 h-4 cursor-pointer shrink-0" />
@@ -373,7 +392,10 @@ export function Header({
                 className={`flex items-center gap-2 bg-surface px-2.5 md:px-3 min-h-[40px] rounded-full cursor-pointer border transition-colors duration-200 whitespace-nowrap ${
                   showDropdown ? 'border-accent' : 'border-white/10 hover:border-white/25'
                 }`}
-                onClick={() => setShowDropdown(!showDropdown)}
+                onClick={() => {
+                  setIsMenuOpen(false);
+                  setShowDropdown((prev) => !prev);
+                }}
               >
                 {userData?.photoURL ? (
                   <img
@@ -443,12 +465,18 @@ export function Header({
 
         {/* Mobile Menu Toggle */}
         <button
+          ref={mobileMenuButtonRef}
           type="button"
           aria-label={isMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-expanded={isMenuOpen}
+          aria-controls="mobile-nav-menu"
           className={`md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-surface border border-white/10 text-white cursor-pointer ${
             isSearchExpanded ? 'hidden' : 'flex'
           }`}
-          onClick={() => setIsMenuOpen(!isMenuOpen)}
+          onClick={() => {
+            setShowDropdown(false);
+            setIsMenuOpen((prev) => !prev);
+          }}
         >
           {isMenuOpen ? <CloseIcon className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
         </button>
@@ -457,6 +485,7 @@ export function Header({
       {/* Mobile Menu Dropdown */}
       {isMenuOpen && (
         <div
+          id="mobile-nav-menu"
           ref={mobileMenuRef}
           className="fixed top-[60px] left-4 right-4 bg-modal-bg border border-white/10 rounded-xl p-2 z-[11010] shadow-[0_16px_40px_rgba(0,0,0,0.65)] animate-slideDown md:hidden"
         >
